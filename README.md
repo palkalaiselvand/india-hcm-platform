@@ -1,1 +1,67 @@
-# india-hcm-platform
+# India HCM Platform
+
+Multi-tenant, device-responsive, end-to-end HCM for India:
+HR Core, Onboarding, Time & Leave, Payroll, Tax & Compliance,
+integration Marketplace, and Security.
+
+**Tenancy:** shared application + shared PostgreSQL database; every
+customer's data isolated by `tenant_id`, enforced by app-level filtering
+**and** PostgreSQL Row-Level Security. The tax module is fully
+customisable — statutory rules are effective-dated data, not code.
+
+📋 Full build plan: [`docs/PLAN.md`](docs/PLAN.md) ·
+Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-db-tenancy.md)
+
+## Status: Phase 0 scaffold ✅
+- [x] Modular monolith skeleton (Domain / Application / Infrastructure / API)
+- [x] Tenant signup + tenant-scoped login, JWT carrying `tenant_id` + roles
+- [x] RBAC permissions (`employee.read/write`, `payroll.approve`, `tax.manage`, …)
+- [x] Tenant-isolated employee resource + audit log (proof of isolation)
+- [x] PostgreSQL schema with RLS policies (`db/migrations/0001`)
+- [x] Responsive design system + Next.js shell (mobile bottom-nav, desktop sidebar)
+- [x] Demo seed: two isolated tenants (TechNova, Shree Manufacturing)
+- [x] Cross-tenant isolation tests over HTTP
+- [ ] Phase 1: HR Core, Onboarding, Time/Leave, Payroll, Tax v1, PostgreSQL store
+
+## Run it
+```bash
+# API (.NET 8) — http://localhost:5000, Swagger at /swagger in Development
+dotnet run --project src/api/Hcm.Api --urls http://localhost:5000
+
+# Web (Next.js) — http://localhost:3000
+cd src/web && npm install && npm run dev
+
+# Optional: PostgreSQL + Redis for Phase 1 work
+docker compose up -d
+```
+
+## Demo login (local/demo only)
+| Workspace | Email | Password |
+|---|---|---|
+| `technova-solutions` | `admin@technova.example` | `Demo@12345` |
+| `shree-manufacturing` | `admin@shree.example` | `Demo@12345` |
+
+Each workspace sees only its own employees. Disable seeding in production
+with `SeedDemo=false` and set a real `Auth:SigningKey` from a secret store.
+
+## API (Phase 0)
+```
+POST /api/v1/tenants/signup     create workspace + tenant admin
+POST /api/v1/auth/login         tenant-scoped login → JWT
+GET  /api/v1/me                 current user, tenant, permissions
+GET  /api/v1/employees          tenant-scoped list      (employee.read)
+GET  /api/v1/employees/{id}     other tenant's id → 404 (employee.read)
+POST /api/v1/employees          create                  (employee.write)
+GET  /api/v1/audit              tenant audit trail      (audit.read)
+GET  /health
+```
+
+## Test
+```bash
+dotnet test IndiaHcmPlatform.sln
+```
+
+## Clean-code rules
+See `docs/PLAN.md` §8. Non-negotiables: tenant_id on every tenant-owned
+row, cross-tenant test for every new resource, money as `decimal`,
+statutory values from the tax engine (never magic numbers), no PII in logs.
