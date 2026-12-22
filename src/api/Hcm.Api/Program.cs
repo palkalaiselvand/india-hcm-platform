@@ -261,6 +261,148 @@ app.MapPost("/api/v1/employees/import", async (HttpContext ctx, ITokenService to
     return Results.Ok(result);
 });
 
+
+// ---- Onboarding ----
+app.MapGet("/api/v1/onboarding", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(store.ListOnboarding(user.TenantId));
+});
+app.MapPost("/api/v1/onboarding", (OnboardingRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    if (string.IsNullOrWhiteSpace(req.CandidateName) || !req.Email.Contains('@'))
+        return Results.BadRequest(new { error = "Candidate name and valid email are required." });
+    var item = new OnboardingCase(Guid.NewGuid(), user.TenantId, req.CandidateName.Trim(),
+        req.Email.Trim().ToLowerInvariant(), req.Department ?? "", req.Designation ?? "",
+        req.JoiningDate ?? DateOnly.FromDateTime(DateTime.UtcNow), "Invited",
+        Onboarding.DefaultChecklist, []);
+    store.SaveOnboarding(item);
+    return Results.Created($"/api/v1/onboarding/{item.Id}", item);
+});
+app.MapPost("/api/v1/onboarding/{id:guid}/checklist", (Guid id, ChecklistRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    var item = store.FindOnboarding(user.TenantId, id);
+    if (item is null) return Results.NotFound();
+    if (!item.Checklist.Contains(req.Item)) return Results.BadRequest(new { error = "Unknown checklist item." });
+    var completed = item.Completed.ToHashSet();
+    if (req.Done) completed.Add(req.Item); else completed.Remove(req.Item);
+    var status = completed.Count == item.Checklist.Count ? "Ready"
+        : completed.Count > 0 ? "DocsPending" : item.Status;
+    var updated = item with { Completed = completed.ToList(), Status = status };
+    store.SaveOnboarding(updated);
+    return Results.Ok(updated);
+});
+app.MapPost("/api/v1/onboarding/{id:guid}/join", (Guid id, JoinRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    var item = store.FindOnboarding(user.TenantId, id);
+    if (item is null) return Results.NotFound();
+    if (store.EmployeeCodeExists(user.TenantId, req.EmployeeCode))
+        return Results.Conflict(new { error = "Employee code already exists." });
+    var employee = new Employee(Guid.NewGuid(), user.TenantId, req.EmployeeCode.Trim(), item.CandidateName,
+        item.Email, item.Department, item.Designation, item.JoiningDate, Status: EmployeeStatus.Probation);
+    store.AddEmployee(employee);
+    store.EnsureDepartment(user.TenantId, item.Department);
+    store.SaveOnboarding(item with { Status = "Joined" });
+    store.AddAudit(new AuditEntry(Guid.NewGuid(), user.TenantId, user.UserId, "onboarding.joined",
+        "Employee", employee.Id.ToString(), DateTimeOffset.UtcNow));
+    return Results.Created($"/api/v1/employees/{employee.Id}", EmployeeResponse(employee));
+});
+
+// ---- Time & Leave ----
+app.MapPost("/api/v1/attendance/clock-in", (ClockRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    if (store.FindEmployeeByCode(user.TenantId, req.EmployeeCode) is null) return Results.NotFound();
+    var today = DateOnly.FromDateTime(DateTime.UtcNow);
+    var existing = store.FindAttendance(user.TenantId, req.EmployeeCode, today);
+    if (existing?.CheckIn is not null) return Results.Conflict(new { error = "Already clocked in today." });
+    var record = new AttendanceRecord(existing?.Id ?? Guid.NewGuid(), user.TenantId,
+        req.EmployeeCode, today, DateTimeOffset.UtcNow, null, "Present", req.Source ?? "Web");
+    store.SaveAttendance(record);
+    return Results.Ok(record);
+});
+app.MapPost("/api/v1/attendance/clock-out", (ClockRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    var today = DateOnly.FromDateTime(DateTime.UtcNow);
+    var existing = store.FindAttendance(user.TenantId, req.EmployeeCode, today);
+    if (existing?.CheckIn is null) return Results.BadRequest(new { error = "Clock in first." });
+    var updated = existing with { CheckOut = DateTimeOffset.UtcNow };
+    store.SaveAttendance(updated);
+    return Results.Ok(updated);
+});
+app.MapGet("/api/v1/attendance", (HttpContext ctx, ITokenService tokens, IHcmStore store, DateOnly? date) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(store.ListAttendance(user.TenantId, date));
+});
+app.MapPost("/api/v1/leave", (LeaveRequestBody req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    if (store.FindEmployeeByCode(user.TenantId, req.EmployeeCode) is null) return Results.NotFound();
+    if (!LeavePolicy.AnnualQuota.ContainsKey(req.LeaveType))
+        return Results.BadRequest(new { error = $"Leave type must be one of: {string.Join(", ", LeavePolicy.AnnualQuota.Keys)}" });
+    if (req.To < req.From) return Results.BadRequest(new { error = "End date cannot be before start date." });
+    var days = req.To.DayNumber - req.From.DayNumber + 1;
+    var overlap = store.ListLeave(user.TenantId).Any(l => l.EmployeeCode == req.EmployeeCode
+        && l.Status != "Rejected" && l.From <= req.To && req.From <= l.To);
+    if (overlap) return Results.Conflict(new { error = "Overlaps an existing leave request." });
+    var item = new LeaveRequest(Guid.NewGuid(), user.TenantId, req.EmployeeCode, req.LeaveType,
+        req.From, req.To, days, req.Reason ?? "", "Pending");
+    store.SaveLeave(item);
+    return Results.Created($"/api/v1/leave/{item.Id}", item);
+});
+app.MapGet("/api/v1/leave", (HttpContext ctx, ITokenService tokens, IHcmStore store, string? status) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    var items = store.ListLeave(user.TenantId);
+    if (!string.IsNullOrWhiteSpace(status))
+        items = items.Where(l => l.Status.Equals(status, StringComparison.OrdinalIgnoreCase)).ToList();
+    return Results.Ok(items);
+});
+app.MapPost("/api/v1/leave/{id:guid}/decision", (Guid id, DecisionRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.LeaveApprove, out var user);
+    if (gate != Results.Empty) return gate;
+    if (req.Decision is not ("Approved" or "Rejected"))
+        return Results.BadRequest(new { error = "Decision must be Approved or Rejected." });
+    var item = store.FindLeave(user.TenantId, id);
+    if (item is null) return Results.NotFound();
+    if (item.Status != "Pending") return Results.Conflict(new { error = $"Already {item.Status}." });
+    var updated = item with { Status = req.Decision };
+    store.SaveLeave(updated);
+    store.AddAudit(new AuditEntry(Guid.NewGuid(), user.TenantId, user.UserId,
+        $"leave.{req.Decision.ToLowerInvariant()}", "LeaveRequest", id.ToString(), DateTimeOffset.UtcNow));
+    return Results.Ok(updated);
+});
+app.MapGet("/api/v1/leave/balance/{employeeCode}", (string employeeCode, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    if (store.FindEmployeeByCode(user.TenantId, employeeCode) is null) return Results.NotFound();
+    var year = DateTime.UtcNow.Year;
+    var approved = store.ListLeave(user.TenantId)
+        .Where(l => l.EmployeeCode == employeeCode && l.Status == "Approved" && l.From.Year == year);
+    return Results.Ok(LeavePolicy.AnnualQuota.Select(q => new
+    {
+        leaveType = q.Key, quota = q.Value,
+        used = approved.Where(l => l.LeaveType == q.Key).Sum(l => l.Days),
+        balance = q.Value - approved.Where(l => l.LeaveType == q.Key).Sum(l => l.Days),
+    }));
+});
+
 app.MapGet("/api/v1/audit", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
 {
     var gate = Require(ctx, tokens, Permissions.AuditRead, out var user);
@@ -295,3 +437,10 @@ public sealed record NameRequest(string Name);
 public sealed record LocationRequest(string Name, string? City, string? State);
 
 public partial class Program { } // for WebApplicationFactory in tests
+
+public sealed record OnboardingRequest(string CandidateName, string Email, string? Department, string? Designation, DateOnly? JoiningDate);
+public sealed record ChecklistRequest(string Item, bool Done);
+public sealed record JoinRequest(string EmployeeCode);
+public sealed record ClockRequest(string EmployeeCode, string? Source);
+public sealed record LeaveRequestBody(string EmployeeCode, string LeaveType, DateOnly From, DateOnly To, string? Reason);
+public sealed record DecisionRequest(string Decision);
