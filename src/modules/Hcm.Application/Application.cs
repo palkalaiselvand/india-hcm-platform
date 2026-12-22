@@ -35,6 +35,15 @@ public interface IHcmStore
     IReadOnlyList<AttendanceRecord> ListAttendance(Guid tenantId, DateOnly? date);
     AttendanceRecord? FindAttendance(Guid tenantId, string employeeCode, DateOnly date);
     void SaveAttendance(AttendanceRecord item);
+    TaxRuleSet GetTaxRules(Guid tenantId);
+    void SaveTaxRules(Guid tenantId, TaxRuleSet rules);
+    IReadOnlyList<SalaryAssignment> ListSalaries(Guid tenantId);
+    void SaveSalary(SalaryAssignment item);
+    IReadOnlyList<PayrollRun> ListPayrollRuns(Guid tenantId);
+    PayrollRun? FindPayrollRun(Guid tenantId, Guid id);
+    void SavePayrollRun(PayrollRun run);
+    IReadOnlyList<Payslip> ListPayslips(Guid tenantId, Guid runId);
+    void SavePayslip(Payslip slip);
     void AddAudit(AuditEntry entry);
     IReadOnlyList<AuditEntry> ListAudit(Guid tenantId);
 }
