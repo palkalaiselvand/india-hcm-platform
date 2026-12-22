@@ -1,0 +1,69 @@
+using Hcm.Domain;
+
+namespace Hcm.Application;
+
+/// <summary>
+/// Store abstraction. Phase 0 ships an in-memory implementation so the
+/// scaffold runs anywhere; Phase 1 swaps in PostgreSQL + RLS behind this
+/// same interface (see db/migrations). Every method is tenant-scoped:
+/// callers must pass tenantId from the authenticated token, never the client.
+/// </summary>
+public interface IHcmStore
+{
+    Tenant? FindTenantBySlug(string slug);
+    Tenant? FindTenant(Guid id);
+    void AddTenant(Tenant tenant);
+    User? FindUser(Guid tenantId, string email);
+    void AddUser(User user);
+    IReadOnlyList<Employee> ListEmployees(Guid tenantId);
+    Employee? FindEmployee(Guid tenantId, Guid employeeId);
+    bool EmployeeCodeExists(Guid tenantId, string code);
+    void AddEmployee(Employee employee);
+    void AddAudit(AuditEntry entry);
+    IReadOnlyList<AuditEntry> ListAudit(Guid tenantId);
+}
+
+public interface IPasswordHasher
+{
+    string Hash(string password);
+    bool Verify(string password, string hash);
+}
+
+public sealed record AuthenticatedUser(Guid UserId, Guid TenantId, string Email, IReadOnlyList<string> Roles);
+
+public interface ITokenService
+{
+    string Issue(User user, Tenant tenant);
+    AuthenticatedUser? Validate(string token);
+}
+
+public sealed class TenantOnboardingService(IHcmStore store, IPasswordHasher hasher)
+{
+    public (Tenant Tenant, User Admin) Signup(string companyName, string adminName, string email, string password)
+    {
+        var slug = Slug.From(companyName);
+        if (store.FindTenantBySlug(slug) is not null)
+            throw new InvalidOperationException("A workspace with this company name already exists. Try signing in.");
+
+        var tenant = new Tenant(Guid.NewGuid(), companyName.Trim(), slug, "Trial", DateTimeOffset.UtcNow);
+        var admin = new User(Guid.NewGuid(), tenant.Id, adminName.Trim(), email.Trim().ToLowerInvariant(),
+            hasher.Hash(password), [Roles.TenantAdmin], DateTimeOffset.UtcNow);
+        store.AddTenant(tenant);
+        store.AddUser(admin);
+        store.AddAudit(new AuditEntry(Guid.NewGuid(), tenant.Id, admin.Id, "tenant.created", "Tenant", tenant.Id.ToString(), DateTimeOffset.UtcNow));
+        return (tenant, admin);
+    }
+}
+
+public sealed class AuthService(IHcmStore store, IPasswordHasher hasher)
+{
+    /// <summary>Login is scoped to a tenant slug: the same email in another tenant is a different account.</summary>
+    public (Tenant Tenant, User User)? Login(string tenantSlug, string email, string password)
+    {
+        var tenant = store.FindTenantBySlug(tenantSlug.Trim().ToLowerInvariant());
+        if (tenant is null || !tenant.IsActive) return null;
+        var user = store.FindUser(tenant.Id, email.Trim().ToLowerInvariant());
+        if (user is null || !hasher.Verify(password, user.PasswordHash)) return null;
+        return (tenant, user);
+    }
+}
