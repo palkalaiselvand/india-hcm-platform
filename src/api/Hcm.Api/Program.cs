@@ -489,6 +489,120 @@ app.MapPost("/api/v1/payroll/runs/{id:guid}/approve", (Guid id, HttpContext ctx,
     return Results.Ok(approved);
 });
 
+
+// ---- Compliance reports (from a payroll run's frozen payslips) ----
+app.MapGet("/api/v1/compliance/{runId:guid}/registers", (Guid runId, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.PayrollRead, out var user);
+    if (gate != Results.Empty) return gate;
+    var run = store.FindPayrollRun(user.TenantId, runId);
+    if (run is null) return Results.NotFound();
+    var slips = store.ListPayslips(user.TenantId, runId);
+    var salaries = store.ListSalaries(user.TenantId).ToDictionary(x => x.EmployeeCode);
+    return Results.Ok(new
+    {
+        month = run.Month, status = run.Status,
+        pfRegister = slips.Select(x => new { x.EmployeeCode, pfWage = Math.Min(salaries[x.EmployeeCode].MonthlyBasic, 15000), employeePf = x.Pf, employerPf = x.Pf }),
+        esiRegister = slips.Where(x => x.Esi > 0).Select(x => new { x.EmployeeCode, wages = x.Gross, employeeEsi = x.Esi, employerEsi = TaxEngine.Round(x.Gross * 3.25m / 100m) }),
+        ptRegister = slips.Select(x => new { x.EmployeeCode, state = salaries[x.EmployeeCode].State, amount = x.ProfessionalTax }),
+        tdsRegister = slips.Select(x => new { x.EmployeeCode, gross = x.Gross, tds = x.Tds }),
+        totals = new { pf = slips.Sum(x => x.Pf), esi = slips.Sum(x => x.Esi),
+            pt = slips.Sum(x => x.ProfessionalTax), tds = slips.Sum(x => x.Tds), net = slips.Sum(x => x.Net) },
+    });
+});
+app.MapGet("/api/v1/compliance/{runId:guid}/bank-file", (Guid runId, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.PayrollRead, out var user);
+    if (gate != Results.Empty) return gate;
+    if (store.FindPayrollRun(user.TenantId, runId) is null) return Results.NotFound();
+    var employees = store.ListEmployees(user.TenantId).ToDictionary(e => e.EmployeeCode);
+    var lines = new List<string> { "employee_code,employee_name,net_amount,mode" };
+    lines.AddRange(store.ListPayslips(user.TenantId, runId).Select(x =>
+        $"{x.EmployeeCode},\"{employees[x.EmployeeCode].FullName}\",{x.Net},NEFT"));
+    return Results.Text(string.Join("\n", lines), "text/csv");
+});
+app.MapGet("/api/v1/compliance/form16/{employeeCode}", (string employeeCode, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.PayrollRead, out var user);
+    if (gate != Results.Empty) return gate;
+    var salary = store.ListSalaries(user.TenantId).FirstOrDefault(x => x.EmployeeCode == employeeCode);
+    if (salary is null) return Results.NotFound();
+    var rules = store.GetTaxRules(user.TenantId);
+    var tax = TaxEngine.AnnualIncomeTax(rules, salary.MonthlyGross * 12, salary.Regime, salary.AnnualDeductions);
+    return Results.Ok(new
+    {
+        employeeCode, financialYear = rules.FinancialYear, regime = salary.Regime,
+        grossSalary = salary.MonthlyGross * 12, taxableIncome = tax.TaxableIncome,
+        taxPayable = tax.TotalTax, tdsDeducted = TaxEngine.Round(tax.TotalTax / 12m) * 12,
+        note = "Form 16 Part B data preview — final certificate after 24Q filing.",
+    });
+});
+
+// ---- Marketplace + public API ----
+app.MapGet("/api/v1/marketplace/apps", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    var installed = store.ListInstalls(user.TenantId).Where(i => i.Status == "Installed")
+        .Select(i => i.AppId).ToHashSet();
+    return Results.Ok(MarketplaceCatalogue.Apps.Select(a => new
+        { a.Id, a.Name, a.Category, a.Description, a.Scopes, installed = installed.Contains(a.Id) }));
+});
+app.MapPost("/api/v1/marketplace/apps/{appId}/install", (string appId, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.TenantAdmin, out var user);
+    if (gate != Results.Empty) return gate;
+    if (MarketplaceCatalogue.Apps.All(a => a.Id != appId)) return Results.NotFound();
+    var install = new TenantAppInstall(Guid.NewGuid(), user.TenantId, appId, "Installed", DateTimeOffset.UtcNow);
+    store.SaveInstall(install);
+    store.AddAudit(new AuditEntry(Guid.NewGuid(), user.TenantId, user.UserId,
+        $"marketplace.install.{appId}", "MarketplaceApp", appId, DateTimeOffset.UtcNow));
+    return Results.Ok(install);
+});
+app.MapPost("/api/v1/marketplace/api-keys", (ApiKeyRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.TenantAdmin, out var user);
+    if (gate != Results.Empty) return gate;
+    var raw = "hcm_" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+    var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+        System.Text.Encoding.UTF8.GetBytes(raw)));
+    var record = new ApiKeyRecord(Guid.NewGuid(), user.TenantId, req.Name ?? "Integration key",
+        hash, raw[..12], req.Scopes ?? ["employee.read"], DateTimeOffset.UtcNow);
+    store.SaveApiKey(record);
+    // Raw key shown exactly once; only its SHA-256 hash is stored.
+    return Results.Ok(new { id = record.Id, name = record.Name, apiKey = raw, scopes = record.Scopes });
+});
+app.MapGet("/api/v1/marketplace/api-keys", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.TenantAdmin, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(store.ListApiKeys(user.TenantId)
+        .Select(k => new { k.Id, k.Name, k.Prefix, k.Scopes, k.CreatedAt, k.Revoked }));
+});
+app.MapPost("/api/v1/marketplace/webhooks", (WebhookRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.TenantAdmin, out var user);
+    if (gate != Results.Empty) return gate;
+    if (!Uri.TryCreate(req.Url, UriKind.Absolute, out var uri) || uri.Scheme != "https")
+        return Results.BadRequest(new { error = "Webhook URL must be https." });
+    var hook = new WebhookSubscription(Guid.NewGuid(), user.TenantId, req.Url,
+        req.Events ?? ["payroll.approved"],
+        Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant());
+    store.SaveWebhook(hook);
+    return Results.Ok(new { hook.Id, hook.Url, hook.Events, signingSecret = hook.Secret });
+});
+app.MapGet("/api/v1/public/employees", (HttpContext ctx, IHcmStore store) =>
+{
+    var raw = ctx.Request.Headers["X-Api-Key"].ToString();
+    if (raw == "") return Results.Unauthorized();
+    var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+        System.Text.Encoding.UTF8.GetBytes(raw)));
+    var key = store.FindApiKeyByHash(hash);
+    if (key is null || !key.Scopes.Contains("employee.read")) return Results.Unauthorized();
+    return Results.Ok(store.ListEmployees(key.TenantId)
+        .Select(e => new { e.EmployeeCode, e.FullName, e.Department, e.Designation, e.Status }));
+});
+
 app.MapGet("/api/v1/audit", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
 {
     var gate = Require(ctx, tokens, Permissions.AuditRead, out var user);
@@ -535,3 +649,6 @@ public sealed record TaxCalcRequest(decimal AnnualGross, string? Regime, decimal
 public sealed record SalaryRequest(string EmployeeCode, decimal MonthlyBasic, decimal MonthlyHra,
     decimal MonthlyAllowances, string? State, string? Regime, decimal? AnnualDeductions);
 public sealed record PayrollRunRequest(string? Month);
+
+public sealed record ApiKeyRequest(string? Name, string[]? Scopes);
+public sealed record WebhookRequest(string Url, string[]? Events);

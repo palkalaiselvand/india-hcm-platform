@@ -27,6 +27,9 @@ public sealed class InMemoryHcmStore : IHcmStore
     private readonly ConcurrentDictionary<Guid, SalaryAssignment> _salaries = new();
     private readonly ConcurrentDictionary<Guid, PayrollRun> _payrollRuns = new();
     private readonly ConcurrentDictionary<Guid, Payslip> _payslips = new();
+    private readonly ConcurrentDictionary<Guid, TenantAppInstall> _installs = new();
+    private readonly ConcurrentDictionary<Guid, ApiKeyRecord> _apiKeys = new();
+    private readonly ConcurrentDictionary<Guid, WebhookSubscription> _webhooks = new();
 
     public Tenant? FindTenantBySlug(string slug) =>
         _tenants.Values.FirstOrDefault(t => t.Slug == slug);
@@ -119,6 +122,17 @@ public sealed class InMemoryHcmStore : IHcmStore
         _payslips.Values.Where(p => p.TenantId == tenantId && p.PayrollRunId == runId)
             .OrderBy(p => p.EmployeeCode).ToList();
     public void SavePayslip(Payslip slip) => _payslips[slip.Id] = slip;
+    public IReadOnlyList<TenantAppInstall> ListInstalls(Guid tenantId) =>
+        _installs.Values.Where(i => i.TenantId == tenantId).ToList();
+    public void SaveInstall(TenantAppInstall item) => _installs[item.Id] = item;
+    public IReadOnlyList<ApiKeyRecord> ListApiKeys(Guid tenantId) =>
+        _apiKeys.Values.Where(k => k.TenantId == tenantId).ToList();
+    public ApiKeyRecord? FindApiKeyByHash(string keyHash) =>
+        _apiKeys.Values.FirstOrDefault(k => k.KeyHash == keyHash && !k.Revoked);
+    public void SaveApiKey(ApiKeyRecord item) => _apiKeys[item.Id] = item;
+    public IReadOnlyList<WebhookSubscription> ListWebhooks(Guid tenantId) =>
+        _webhooks.Values.Where(w => w.TenantId == tenantId).ToList();
+    public void SaveWebhook(WebhookSubscription item) => _webhooks[item.Id] = item;
     public void AddAudit(AuditEntry entry) => _audit.Add(entry);
     public IReadOnlyList<AuditEntry> ListAudit(Guid tenantId) =>
         _audit.Where(a => a.TenantId == tenantId).OrderByDescending(a => a.At).ToList();

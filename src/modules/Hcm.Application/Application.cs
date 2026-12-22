@@ -44,6 +44,13 @@ public interface IHcmStore
     void SavePayrollRun(PayrollRun run);
     IReadOnlyList<Payslip> ListPayslips(Guid tenantId, Guid runId);
     void SavePayslip(Payslip slip);
+    IReadOnlyList<TenantAppInstall> ListInstalls(Guid tenantId);
+    void SaveInstall(TenantAppInstall item);
+    IReadOnlyList<ApiKeyRecord> ListApiKeys(Guid tenantId);
+    ApiKeyRecord? FindApiKeyByHash(string keyHash);
+    void SaveApiKey(ApiKeyRecord item);
+    IReadOnlyList<WebhookSubscription> ListWebhooks(Guid tenantId);
+    void SaveWebhook(WebhookSubscription item);
     void AddAudit(AuditEntry entry);
     IReadOnlyList<AuditEntry> ListAudit(Guid tenantId);
 }

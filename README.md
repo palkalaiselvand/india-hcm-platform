@@ -28,7 +28,9 @@ Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-d
 - [x] Time & Leave: clock in/out, leave apply/approve/reject, balances, overlap guard
 - [x] Payroll v1: salary assignment, preview run, approve-and-freeze, payslips
 - [x] Tax engine v1: versioned rule sets (slabs/PF/ESI/PT/TDS as data, FY 2025-26 defaults)
-- [ ] Next: PostgreSQL store, Marketplace, compliance reports (PF/ESI/Form 16)
+- [x] Compliance: PF/ESI/PT/TDS registers, bank file, Form 16 Part B data preview
+- [x] Marketplace: app catalogue + per-tenant install, scoped API keys (hash-only), webhooks, public API
+- [ ] Next: PostgreSQL store, ESS payslips, deployment to India region
 
 ## Run it
 ```bash

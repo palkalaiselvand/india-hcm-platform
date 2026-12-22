@@ -141,3 +141,23 @@ public sealed record Payslip(Guid Id, Guid TenantId, Guid PayrollRunId, string E
 public sealed record PayrollRun(Guid Id, Guid TenantId, string Month, string Status,
     int EmployeeCount, decimal TotalGross, decimal TotalNet, int TaxRuleVersion,
     DateTimeOffset CreatedAt) : ITenantOwned;
+
+// ---- Marketplace ----
+public sealed record MarketplaceApp(string Id, string Name, string Category, string Description, string[] Scopes);
+public sealed record TenantAppInstall(Guid Id, Guid TenantId, string AppId, string Status, DateTimeOffset InstalledAt) : ITenantOwned;
+public sealed record ApiKeyRecord(Guid Id, Guid TenantId, string Name, string KeyHash, string Prefix,
+    IReadOnlyList<string> Scopes, DateTimeOffset CreatedAt, bool Revoked = false) : ITenantOwned;
+public sealed record WebhookSubscription(Guid Id, Guid TenantId, string Url, IReadOnlyList<string> Events,
+    string Secret, bool Active = true) : ITenantOwned;
+public static class MarketplaceCatalogue
+{
+    public static readonly MarketplaceApp[] Apps =
+    [
+        new("tally", "TallyPrime Sync", "Accounting", "Push payroll journals to Tally", ["payroll.read"]),
+        new("zoho-books", "Zoho Books", "Accounting", "Sync salary expenses and TDS payable", ["payroll.read"]),
+        new("biometric-sync", "Biometric Device Sync", "Attendance", "Pull punches from fingerprint/face devices", ["attendance.write"]),
+        new("bgv", "Background Verification", "Hiring", "PAN, education and employment checks", ["employee.read"]),
+        new("bank-payouts", "Bank Payouts", "Payments", "Salary disbursement via NEFT/IMPS", ["payroll.read"]),
+        new("slack-notify", "Slack Notifications", "Communication", "Leave and payroll alerts in Slack", ["leave.read"]),
+    ];
+}
