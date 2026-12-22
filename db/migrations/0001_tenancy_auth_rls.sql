@@ -4,7 +4,7 @@
 -- The API sets the tenant per connection/transaction:
 --   SELECT set_config('app.tenant_id', '<uuid-from-jwt>', true);
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+-- gen_random_uuid() is built into PostgreSQL 13+; no extension needed.
 
 CREATE TABLE tenants (
     id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),

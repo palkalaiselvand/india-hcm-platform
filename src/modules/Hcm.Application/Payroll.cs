@@ -65,6 +65,7 @@ public sealed class PayrollService(IHcmStore store)
         var salaries = store.ListSalaries(tenantId);
         var run = new PayrollRun(Guid.NewGuid(), tenantId, month, "Preview", salaries.Count,
             0, 0, rules.Version, DateTimeOffset.UtcNow);
+        store.SavePayrollRun(run); // parent row first (FK from payslips)
         decimal totalGross = 0, totalNet = 0;
         foreach (var salary in salaries)
         {

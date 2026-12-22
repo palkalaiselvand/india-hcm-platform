@@ -6,7 +6,14 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
-builder.Services.AddSingleton<IHcmStore, InMemoryHcmStore>();
+var pgConnection = builder.Configuration.GetConnectionString("Hcm");
+if (!string.IsNullOrWhiteSpace(pgConnection))
+{
+    var migrationsDir = builder.Configuration["MigrationsDir"] ?? "db/migrations";
+    if (Directory.Exists(migrationsDir)) PostgresHcmStore.Migrate(pgConnection, migrationsDir);
+    builder.Services.AddSingleton<IHcmStore>(_ => new PostgresHcmStore(pgConnection));
+}
+else builder.Services.AddSingleton<IHcmStore, InMemoryHcmStore>();
 builder.Services.AddSingleton<IPasswordHasher, Pbkdf2PasswordHasher>();
 builder.Services.AddSingleton<ITokenService>(_ => new JwtTokenService(
     builder.Configuration["Auth:SigningKey"] ?? "dev-only-signing-key-change-me-in-production"));

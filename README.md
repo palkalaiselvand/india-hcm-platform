@@ -30,7 +30,9 @@ Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-d
 - [x] Tax engine v1: versioned rule sets (slabs/PF/ESI/PT/TDS as data, FY 2025-26 defaults)
 - [x] Compliance: PF/ESI/PT/TDS registers, bank file, Form 16 Part B data preview
 - [x] Marketplace: app catalogue + per-tenant install, scoped API keys (hash-only), webhooks, public API
-- [ ] Next: PostgreSQL store, ESS payslips, deployment to India region
+- [x] PostgreSQL store (Npgsql, RLS tenant context, tracked migrations) with in-memory fallback for dev
+- [x] Deployment: Dockerfiles + India-region deployment guide (`docs/DEPLOYMENT.md`)
+- [ ] Next: ESS payslip view, email notifications, production hardening (MFA/SSO)
 
 ## Run it
 ```bash
