@@ -42,6 +42,7 @@ public static class Permissions
     public const string TaxManage = "tax.manage";
     public const string TenantAdmin = "tenant.admin";
     public const string AuditRead = "audit.read";
+    public const string LeaveApprove = "leave.approve";
 }
 
 public static class Roles
@@ -56,10 +57,10 @@ public static class Roles
     private static readonly IReadOnlyDictionary<string, string[]> Map = new Dictionary<string, string[]>
     {
         [TenantAdmin] = [Permissions.EmployeeRead, Permissions.EmployeeWrite, Permissions.PayrollRead,
-            Permissions.PayrollApprove, Permissions.TaxManage, Permissions.TenantAdmin, Permissions.AuditRead],
-        [HrAdmin] = [Permissions.EmployeeRead, Permissions.EmployeeWrite, Permissions.AuditRead],
+            Permissions.PayrollApprove, Permissions.TaxManage, Permissions.TenantAdmin, Permissions.AuditRead, Permissions.LeaveApprove],
+        [HrAdmin] = [Permissions.EmployeeRead, Permissions.EmployeeWrite, Permissions.AuditRead, Permissions.LeaveApprove],
         [PayrollAdmin] = [Permissions.EmployeeRead, Permissions.PayrollRead, Permissions.PayrollApprove, Permissions.TaxManage],
-        [Manager] = [Permissions.EmployeeRead],
+        [Manager] = [Permissions.EmployeeRead, Permissions.LeaveApprove],
         [Employee] = [],
         [Auditor] = [Permissions.EmployeeRead, Permissions.PayrollRead, Permissions.AuditRead],
     };
@@ -80,4 +81,24 @@ public static class Slug
         var slug = string.Join('-', new string(chars).Split('-', StringSplitOptions.RemoveEmptyEntries));
         return slug.Length == 0 ? "tenant" : slug;
     }
+}
+
+public sealed record OnboardingCase(Guid Id, Guid TenantId, string CandidateName, string Email,
+    string Department, string Designation, DateOnly JoiningDate, string Status,
+    IReadOnlyList<string> Checklist, IReadOnlyList<string> Completed) : ITenantOwned;
+public static class Onboarding
+{
+    public static readonly string[] DefaultChecklist =
+        ["PAN verified","Aadhaar verified","Bank account added","Offer letter signed",
+         "Policy acknowledged","Laptop allocated","Buddy assigned","Manager intro done"];
+    public static readonly string[] Statuses = ["Invited","DocsPending","Verified","Ready","Joined"];
+}
+public sealed record LeaveRequest(Guid Id, Guid TenantId, string EmployeeCode, string LeaveType,
+    DateOnly From, DateOnly To, decimal Days, string Reason, string Status) : ITenantOwned;
+public sealed record AttendanceRecord(Guid Id, Guid TenantId, string EmployeeCode, DateOnly Date,
+    DateTimeOffset? CheckIn, DateTimeOffset? CheckOut, string Status, string Source) : ITenantOwned;
+public static class LeavePolicy
+{
+    public static readonly IReadOnlyDictionary<string, decimal> AnnualQuota =
+        new Dictionary<string, decimal> { ["Casual"] = 12, ["Sick"] = 12, ["Earned"] = 15, ["Unpaid"] = 0 };
 }
