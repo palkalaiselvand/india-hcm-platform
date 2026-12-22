@@ -24,7 +24,9 @@ Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-d
 - [x] Phase 1 HR Core: departments, locations, lifecycle status, org chart, HR summary
 - [x] Employee CSV import: template, dry-run validation, per-row errors, commit valid rows
 - [x] Employees + Import web screens (responsive)
-- [ ] Next: Onboarding, Time/Leave, Payroll, Tax v1, PostgreSQL store
+- [x] Onboarding: cases, checklist, convert candidate → employee
+- [x] Time & Leave: clock in/out, leave apply/approve/reject, balances, overlap guard
+- [ ] Next: Payroll + Tax v1, PostgreSQL store, Marketplace
 
 ## Run it
 ```bash
