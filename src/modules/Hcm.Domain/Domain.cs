@@ -11,7 +11,23 @@ public sealed record User(
 
 public sealed record Employee(
     Guid Id, Guid TenantId, string EmployeeCode, string FullName, string Email,
-    string Department, string Designation, DateOnly JoiningDate) : ITenantOwned;
+    string Department, string Designation, DateOnly JoiningDate,
+    string Phone = "", string Location = "", string? ManagerEmployeeCode = null,
+    string EmploymentType = "FullTime", string Status = "Active", string Grade = "") : ITenantOwned;
+
+public sealed record Department(Guid Id, Guid TenantId, string Name, string Code = "") : ITenantOwned;
+public sealed record WorkLocation(Guid Id, Guid TenantId, string Name, string City = "", string State = "") : ITenantOwned;
+
+public static class EmployeeStatus
+{
+    public const string Probation = "Probation";
+    public const string Active = "Active";
+    public const string OnNotice = "OnNotice";
+    public const string Exited = "Exited";
+    public static readonly string[] All = [Probation, Active, OnNotice, Exited];
+    public static bool IsValid(string s) => All.Contains(s, StringComparer.OrdinalIgnoreCase);
+    public static string Normalize(string s) => All.First(a => a.Equals(s, StringComparison.OrdinalIgnoreCase));
+}
 
 public sealed record AuditEntry(
     Guid Id, Guid TenantId, Guid ActorUserId, string Action, string Entity, string EntityId,
