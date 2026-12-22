@@ -18,6 +18,8 @@ public sealed class InMemoryHcmStore : IHcmStore
     private readonly ConcurrentDictionary<Guid, User> _users = new();
     private readonly ConcurrentDictionary<Guid, Employee> _employees = new();
     private readonly ConcurrentBag<AuditEntry> _audit = [];
+    private readonly ConcurrentDictionary<Guid, Department> _departments = new();
+    private readonly ConcurrentDictionary<Guid, WorkLocation> _locations = new();
 
     public Tenant? FindTenantBySlug(string slug) =>
         _tenants.Values.FirstOrDefault(t => t.Slug == slug);
@@ -41,6 +43,38 @@ public sealed class InMemoryHcmStore : IHcmStore
             string.Equals(e.EmployeeCode, code, StringComparison.OrdinalIgnoreCase));
 
     public void AddEmployee(Employee employee) => _employees[employee.Id] = employee;
+    public Employee? FindEmployeeByCode(Guid tenantId, string code) =>
+        _employees.Values.FirstOrDefault(e => e.TenantId == tenantId &&
+            e.EmployeeCode.Equals(code, StringComparison.OrdinalIgnoreCase));
+    public bool EmployeeEmailExists(Guid tenantId, string email) =>
+        _employees.Values.Any(e => e.TenantId == tenantId &&
+            e.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
+    public void UpdateEmployee(Employee employee)
+    {
+        // Tenant guard: an update can never move a row to another tenant.
+        if (_employees.TryGetValue(employee.Id, out var existing) && existing.TenantId == employee.TenantId)
+            _employees[employee.Id] = employee;
+    }
+    public IReadOnlyList<Department> ListDepartments(Guid tenantId) =>
+        _departments.Values.Where(d => d.TenantId == tenantId).OrderBy(d => d.Name).ToList();
+    public Department EnsureDepartment(Guid tenantId, string name)
+    {
+        var existing = _departments.Values.FirstOrDefault(d => d.TenantId == tenantId &&
+            d.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null) return existing;
+        var dept = new Department(Guid.NewGuid(), tenantId, name.Trim());
+        _departments[dept.Id] = dept; return dept;
+    }
+    public IReadOnlyList<WorkLocation> ListLocations(Guid tenantId) =>
+        _locations.Values.Where(l => l.TenantId == tenantId).OrderBy(l => l.Name).ToList();
+    public WorkLocation EnsureLocation(Guid tenantId, string name, string city = "", string state = "")
+    {
+        var existing = _locations.Values.FirstOrDefault(l => l.TenantId == tenantId &&
+            l.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null) return existing;
+        var loc = new WorkLocation(Guid.NewGuid(), tenantId, name.Trim(), city, state);
+        _locations[loc.Id] = loc; return loc;
+    }
     public void AddAudit(AuditEntry entry) => _audit.Add(entry);
     public IReadOnlyList<AuditEntry> ListAudit(Guid tenantId) =>
         _audit.Where(a => a.TenantId == tenantId).OrderByDescending(a => a.At).ToList();
@@ -153,7 +187,15 @@ public static class DemoSeed
         store.AddUser(new User(Guid.NewGuid(), tenant.Id, "Demo Admin", adminEmail,
             hasher.Hash(DemoPassword), [Roles.TenantAdmin], DateTimeOffset.UtcNow));
         foreach (var e in employees)
+        {
+            store.EnsureDepartment(tenant.Id, e.Dept);
             store.AddEmployee(new Employee(Guid.NewGuid(), tenant.Id, e.Code, e.Name, e.Email,
-                e.Dept, e.Title, new DateOnly(2024, 4, 1)));
+                e.Dept, e.Title, new DateOnly(2024, 4, 1),
+                Location: company.Contains("TechNova") ? "Bengaluru" : "Pune",
+                ManagerEmployeeCode: e.Code.EndsWith("001") ? employees[1].Code : null));
+        }
+        store.EnsureLocation(tenant.Id, company.Contains("TechNova") ? "Bengaluru" : "Pune",
+            company.Contains("TechNova") ? "Bengaluru" : "Pune",
+            company.Contains("TechNova") ? "Karnataka" : "Maharashtra");
     }
 }
