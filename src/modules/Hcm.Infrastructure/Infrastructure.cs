@@ -1,0 +1,159 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Hcm.Application;
+using Hcm.Domain;
+
+namespace Hcm.Infrastructure;
+
+/// <summary>
+/// In-memory store for Phase 0 / local dev / tests. Tenant isolation is
+/// enforced here by filtering on tenantId in every method — the same rule
+/// PostgreSQL RLS enforces in production (db/migrations/0001).
+/// </summary>
+public sealed class InMemoryHcmStore : IHcmStore
+{
+    private readonly ConcurrentDictionary<Guid, Tenant> _tenants = new();
+    private readonly ConcurrentDictionary<Guid, User> _users = new();
+    private readonly ConcurrentDictionary<Guid, Employee> _employees = new();
+    private readonly ConcurrentBag<AuditEntry> _audit = [];
+
+    public Tenant? FindTenantBySlug(string slug) =>
+        _tenants.Values.FirstOrDefault(t => t.Slug == slug);
+    public Tenant? FindTenant(Guid id) => _tenants.GetValueOrDefault(id);
+    public void AddTenant(Tenant tenant) => _tenants[tenant.Id] = tenant;
+
+    public User? FindUser(Guid tenantId, string email) =>
+        _users.Values.FirstOrDefault(u => u.TenantId == tenantId && u.Email == email);
+    public void AddUser(User user) => _users[user.Id] = user;
+
+    public IReadOnlyList<Employee> ListEmployees(Guid tenantId) =>
+        _employees.Values.Where(e => e.TenantId == tenantId)
+            .OrderBy(e => e.EmployeeCode).ToList();
+
+    /// <summary>Cross-tenant lookup returns null (→ 404), never the other tenant's row.</summary>
+    public Employee? FindEmployee(Guid tenantId, Guid employeeId) =>
+        _employees.TryGetValue(employeeId, out var e) && e.TenantId == tenantId ? e : null;
+
+    public bool EmployeeCodeExists(Guid tenantId, string code) =>
+        _employees.Values.Any(e => e.TenantId == tenantId &&
+            string.Equals(e.EmployeeCode, code, StringComparison.OrdinalIgnoreCase));
+
+    public void AddEmployee(Employee employee) => _employees[employee.Id] = employee;
+    public void AddAudit(AuditEntry entry) => _audit.Add(entry);
+    public IReadOnlyList<AuditEntry> ListAudit(Guid tenantId) =>
+        _audit.Where(a => a.TenantId == tenantId).OrderByDescending(a => a.At).ToList();
+}
+
+/// <summary>PBKDF2-HMAC-SHA256, 210k iterations, per-password salt.</summary>
+public sealed class Pbkdf2PasswordHasher : IPasswordHasher
+{
+    private const int Iterations = 210_000;
+    public string Hash(string password)
+    {
+        var salt = RandomNumberGenerator.GetBytes(16);
+        var key = Rfc2898DeriveBytes.Pbkdf2(password, salt, Iterations, HashAlgorithmName.SHA256, 32);
+        return $"pbkdf2-sha256${Iterations}${Convert.ToBase64String(salt)}${Convert.ToBase64String(key)}";
+    }
+    public bool Verify(string password, string hash)
+    {
+        var parts = hash.Split('$');
+        if (parts.Length != 4 || !int.TryParse(parts[1], out var iterations)) return false;
+        var salt = Convert.FromBase64String(parts[2]);
+        var expected = Convert.FromBase64String(parts[3]);
+        var actual = Rfc2898DeriveBytes.Pbkdf2(password, salt, iterations, HashAlgorithmName.SHA256, expected.Length);
+        return CryptographicOperations.FixedTimeEquals(actual, expected);
+    }
+}
+
+/// <summary>
+/// HS256 JWT issued/validated without external packages for Phase 0.
+/// Claims carry tenant_id + roles; tenant is read ONLY from this token.
+/// Phase 1: replace signing key with Key Vault secret / OIDC provider.
+/// </summary>
+public sealed class JwtTokenService(string signingKey) : ITokenService
+{
+    private readonly byte[] _key = Encoding.UTF8.GetBytes(
+        signingKey.Length >= 32 ? signingKey : signingKey.PadRight(32, '0'));
+
+    public string Issue(User user, Tenant tenant)
+    {
+        var header = B64(JsonSerializer.SerializeToUtf8Bytes(new { alg = "HS256", typ = "JWT" }));
+        var payload = B64(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            sub = user.Id.ToString(),
+            tenant_id = tenant.Id.ToString(),
+            tenant_slug = tenant.Slug,
+            email = user.Email,
+            roles = user.Roles,
+            exp = DateTimeOffset.UtcNow.AddHours(8).ToUnixTimeSeconds(),
+            iat = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+        }));
+        return $"{header}.{payload}.{Sign($"{header}.{payload}")}";
+    }
+
+    public AuthenticatedUser? Validate(string token)
+    {
+        var parts = token.Split('.');
+        if (parts.Length != 3) return null;
+        var expected = Sign($"{parts[0]}.{parts[1]}");
+        if (!CryptographicOperations.FixedTimeEquals(
+                Encoding.UTF8.GetBytes(expected), Encoding.UTF8.GetBytes(parts[2]))) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(UnB64(parts[1]));
+            var root = doc.RootElement;
+            if (root.GetProperty("exp").GetInt64() < DateTimeOffset.UtcNow.ToUnixTimeSeconds()) return null;
+            return new AuthenticatedUser(
+                Guid.Parse(root.GetProperty("sub").GetString()!),
+                Guid.Parse(root.GetProperty("tenant_id").GetString()!),
+                root.GetProperty("email").GetString()!,
+                root.GetProperty("roles").EnumerateArray().Select(r => r.GetString()!).ToList());
+        }
+        catch { return null; }
+    }
+
+    private string Sign(string data)
+    {
+        using var hmac = new HMACSHA256(_key);
+        return B64(hmac.ComputeHash(Encoding.UTF8.GetBytes(data)));
+    }
+    private static string B64(byte[] bytes) =>
+        Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    private static byte[] UnB64(string s)
+    {
+        s = s.Replace('-', '+').Replace('_', '/');
+        return Convert.FromBase64String(s.PadRight(s.Length + (4 - s.Length % 4) % 4, '='));
+    }
+}
+
+/// <summary>Deterministic demo tenants so isolation is visible immediately. Dev/demo only.</summary>
+public static class DemoSeed
+{
+    public const string DemoPassword = "Demo@12345";
+
+    public static void Seed(IHcmStore store, IPasswordHasher hasher)
+    {
+        SeedTenant(store, hasher, "TechNova Solutions", "admin@technova.example",
+            [("TN-001", "Asha Raman", "asha@technova.example", "Engineering", "Senior Engineer"),
+             ("TN-002", "Vikram Reddy", "vikram@technova.example", "Engineering", "Engineering Manager"),
+             ("TN-003", "Meera Nair", "meera@technova.example", "People", "HR Business Partner")]);
+        SeedTenant(store, hasher, "Shree Manufacturing", "admin@shree.example",
+            [("SM-001", "Ramesh Patil", "ramesh@shree.example", "Production", "Plant Supervisor"),
+             ("SM-002", "Sneha Kulkarni", "sneha@shree.example", "Finance", "Payroll Executive")]);
+    }
+
+    private static void SeedTenant(IHcmStore store, IPasswordHasher hasher, string company,
+        string adminEmail, (string Code, string Name, string Email, string Dept, string Title)[] employees)
+    {
+        if (store.FindTenantBySlug(Slug.From(company)) is not null) return; // idempotent
+        var tenant = new Tenant(Guid.NewGuid(), company, Slug.From(company), "Demo", DateTimeOffset.UtcNow);
+        store.AddTenant(tenant);
+        store.AddUser(new User(Guid.NewGuid(), tenant.Id, "Demo Admin", adminEmail,
+            hasher.Hash(DemoPassword), [Roles.TenantAdmin], DateTimeOffset.UtcNow));
+        foreach (var e in employees)
+            store.AddEmployee(new Employee(Guid.NewGuid(), tenant.Id, e.Code, e.Name, e.Email,
+                e.Dept, e.Title, new DateOnly(2024, 4, 1)));
+    }
+}
