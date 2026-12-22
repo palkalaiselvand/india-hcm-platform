@@ -19,6 +19,13 @@ public interface IHcmStore
     Employee? FindEmployee(Guid tenantId, Guid employeeId);
     bool EmployeeCodeExists(Guid tenantId, string code);
     void AddEmployee(Employee employee);
+    Employee? FindEmployeeByCode(Guid tenantId, string code);
+    bool EmployeeEmailExists(Guid tenantId, string email);
+    void UpdateEmployee(Employee employee);
+    IReadOnlyList<Department> ListDepartments(Guid tenantId);
+    Department EnsureDepartment(Guid tenantId, string name);
+    IReadOnlyList<WorkLocation> ListLocations(Guid tenantId);
+    WorkLocation EnsureLocation(Guid tenantId, string name, string city = "", string state = "");
     void AddAudit(AuditEntry entry);
     IReadOnlyList<AuditEntry> ListAudit(Guid tenantId);
 }
