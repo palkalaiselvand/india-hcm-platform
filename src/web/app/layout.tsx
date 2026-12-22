@@ -2,7 +2,7 @@ import "./globals.css";
 import type { ReactNode } from "react";
 
 export const metadata = { title: "India HCM", description: "HR, Time, Onboarding, Payroll and Tax for India" };
-const NAV = [["Home", "/"], ["Employees", "/employees"], ["Import", "/employees/import"], ["Time & Leave", "/time"], ["Payslips", "/"], ["More", "/login"]];
+const NAV = [["Home", "/"], ["Employees", "/employees"], ["Import", "/employees/import"], ["Time & Leave", "/time"], ["Payroll", "/payroll"], ["More", "/login"]];
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
