@@ -26,7 +26,9 @@ Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-d
 - [x] Employees + Import web screens (responsive)
 - [x] Onboarding: cases, checklist, convert candidate → employee
 - [x] Time & Leave: clock in/out, leave apply/approve/reject, balances, overlap guard
-- [ ] Next: Payroll + Tax v1, PostgreSQL store, Marketplace
+- [x] Payroll v1: salary assignment, preview run, approve-and-freeze, payslips
+- [x] Tax engine v1: versioned rule sets (slabs/PF/ESI/PT/TDS as data, FY 2025-26 defaults)
+- [ ] Next: PostgreSQL store, Marketplace, compliance reports (PF/ESI/Form 16)
 
 ## Run it
 ```bash
