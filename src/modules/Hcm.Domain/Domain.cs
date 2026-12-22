@@ -102,3 +102,42 @@ public static class LeavePolicy
     public static readonly IReadOnlyDictionary<string, decimal> AnnualQuota =
         new Dictionary<string, decimal> { ["Casual"] = 12, ["Sick"] = 12, ["Earned"] = 15, ["Unpaid"] = 0 };
 }
+
+// ---- Payroll + customisable Tax ----
+public sealed record TaxSlab(decimal From, decimal? To, decimal RatePercent);
+public sealed record TaxRuleSet(
+    int Version, string FinancialYear, DateOnly EffectiveFrom,
+    IReadOnlyList<TaxSlab> NewRegimeSlabs, IReadOnlyList<TaxSlab> OldRegimeSlabs,
+    decimal NewStandardDeduction, decimal OldStandardDeduction,
+    decimal NewRebateLimit, decimal NewRebateMax, decimal OldRebateLimit, decimal OldRebateMax,
+    decimal CessPercent, decimal PfRatePercent, decimal PfWageCeiling, bool PfOnActualBasic,
+    decimal EsiEmployeeRatePercent, decimal EsiWageThreshold,
+    IReadOnlyDictionary<string, decimal> ProfessionalTaxMonthlyByState)
+{
+    /// <summary>India FY 2025-26 defaults. Every value is data: publish a new
+    /// version when rules change — no code release needed.</summary>
+    public static TaxRuleSet IndiaDefault() => new(
+        Version: 1, FinancialYear: "2025-26", EffectiveFrom: new DateOnly(2025, 4, 1),
+        NewRegimeSlabs: [new(0,400000,0),new(400000,800000,5),new(800000,1200000,10),
+            new(1200000,1600000,15),new(1600000,2000000,20),new(2000000,2400000,25),new(2400000,null,30)],
+        OldRegimeSlabs: [new(0,250000,0),new(250000,500000,5),new(500000,1000000,20),new(1000000,null,30)],
+        NewStandardDeduction: 75000, OldStandardDeduction: 50000,
+        NewRebateLimit: 1200000, NewRebateMax: 60000, OldRebateLimit: 500000, OldRebateMax: 12500,
+        CessPercent: 4, PfRatePercent: 12, PfWageCeiling: 15000, PfOnActualBasic: false,
+        EsiEmployeeRatePercent: 0.75m, EsiWageThreshold: 21000,
+        ProfessionalTaxMonthlyByState: new Dictionary<string, decimal>
+            { ["Karnataka"]=200, ["Maharashtra"]=200, ["Tamil Nadu"]=208, ["Telangana"]=200,
+              ["West Bengal"]=200, ["Gujarat"]=200, ["Kerala"]=208, ["Delhi"]=0, ["Haryana"]=0 });
+}
+public sealed record SalaryAssignment(Guid Id, Guid TenantId, string EmployeeCode,
+    decimal MonthlyBasic, decimal MonthlyHra, decimal MonthlyAllowances, string State,
+    string Regime, decimal AnnualDeductions) : ITenantOwned
+{
+    public decimal MonthlyGross => MonthlyBasic + MonthlyHra + MonthlyAllowances;
+}
+public sealed record Payslip(Guid Id, Guid TenantId, Guid PayrollRunId, string EmployeeCode,
+    string Month, decimal Gross, decimal Pf, decimal Esi, decimal ProfessionalTax,
+    decimal Tds, decimal Net, int TaxRuleVersion) : ITenantOwned;
+public sealed record PayrollRun(Guid Id, Guid TenantId, string Month, string Status,
+    int EmployeeCount, decimal TotalGross, decimal TotalNet, int TaxRuleVersion,
+    DateTimeOffset CreatedAt) : ITenantOwned;
