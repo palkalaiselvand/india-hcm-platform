@@ -23,6 +23,10 @@ public sealed class InMemoryHcmStore : IHcmStore
     private readonly ConcurrentDictionary<Guid, OnboardingCase> _onboarding = new();
     private readonly ConcurrentDictionary<Guid, LeaveRequest> _leave = new();
     private readonly ConcurrentDictionary<Guid, AttendanceRecord> _attendance = new();
+    private readonly ConcurrentDictionary<Guid, TaxRuleSet> _taxRules = new();
+    private readonly ConcurrentDictionary<Guid, SalaryAssignment> _salaries = new();
+    private readonly ConcurrentDictionary<Guid, PayrollRun> _payrollRuns = new();
+    private readonly ConcurrentDictionary<Guid, Payslip> _payslips = new();
 
     public Tenant? FindTenantBySlug(string slug) =>
         _tenants.Values.FirstOrDefault(t => t.Slug == slug);
@@ -95,6 +99,26 @@ public sealed class InMemoryHcmStore : IHcmStore
         _attendance.Values.FirstOrDefault(a => a.TenantId == tenantId && a.Date == date &&
             a.EmployeeCode.Equals(employeeCode, StringComparison.OrdinalIgnoreCase));
     public void SaveAttendance(AttendanceRecord item) => _attendance[item.Id] = item;
+    public TaxRuleSet GetTaxRules(Guid tenantId) =>
+        _taxRules.GetOrAdd(tenantId, _ => TaxRuleSet.IndiaDefault());
+    public void SaveTaxRules(Guid tenantId, TaxRuleSet rules) => _taxRules[tenantId] = rules;
+    public IReadOnlyList<SalaryAssignment> ListSalaries(Guid tenantId) =>
+        _salaries.Values.Where(x => x.TenantId == tenantId).OrderBy(x => x.EmployeeCode).ToList();
+    public void SaveSalary(SalaryAssignment item)
+    {
+        var existing = _salaries.Values.FirstOrDefault(x => x.TenantId == item.TenantId
+            && x.EmployeeCode.Equals(item.EmployeeCode, StringComparison.OrdinalIgnoreCase));
+        _salaries[existing?.Id ?? item.Id] = existing is null ? item : item with { Id = existing.Id };
+    }
+    public IReadOnlyList<PayrollRun> ListPayrollRuns(Guid tenantId) =>
+        _payrollRuns.Values.Where(r => r.TenantId == tenantId).OrderByDescending(r => r.Month).ToList();
+    public PayrollRun? FindPayrollRun(Guid tenantId, Guid id) =>
+        _payrollRuns.TryGetValue(id, out var r) && r.TenantId == tenantId ? r : null;
+    public void SavePayrollRun(PayrollRun run) => _payrollRuns[run.Id] = run;
+    public IReadOnlyList<Payslip> ListPayslips(Guid tenantId, Guid runId) =>
+        _payslips.Values.Where(p => p.TenantId == tenantId && p.PayrollRunId == runId)
+            .OrderBy(p => p.EmployeeCode).ToList();
+    public void SavePayslip(Payslip slip) => _payslips[slip.Id] = slip;
     public void AddAudit(AuditEntry entry) => _audit.Add(entry);
     public IReadOnlyList<AuditEntry> ListAudit(Guid tenantId) =>
         _audit.Where(a => a.TenantId == tenantId).OrderByDescending(a => a.At).ToList();
