@@ -20,6 +20,9 @@ public sealed class InMemoryHcmStore : IHcmStore
     private readonly ConcurrentBag<AuditEntry> _audit = [];
     private readonly ConcurrentDictionary<Guid, Department> _departments = new();
     private readonly ConcurrentDictionary<Guid, WorkLocation> _locations = new();
+    private readonly ConcurrentDictionary<Guid, OnboardingCase> _onboarding = new();
+    private readonly ConcurrentDictionary<Guid, LeaveRequest> _leave = new();
+    private readonly ConcurrentDictionary<Guid, AttendanceRecord> _attendance = new();
 
     public Tenant? FindTenantBySlug(string slug) =>
         _tenants.Values.FirstOrDefault(t => t.Slug == slug);
@@ -75,6 +78,23 @@ public sealed class InMemoryHcmStore : IHcmStore
         var loc = new WorkLocation(Guid.NewGuid(), tenantId, name.Trim(), city, state);
         _locations[loc.Id] = loc; return loc;
     }
+    public IReadOnlyList<OnboardingCase> ListOnboarding(Guid tenantId) =>
+        _onboarding.Values.Where(o => o.TenantId == tenantId).OrderBy(o => o.JoiningDate).ToList();
+    public OnboardingCase? FindOnboarding(Guid tenantId, Guid id) =>
+        _onboarding.TryGetValue(id, out var o) && o.TenantId == tenantId ? o : null;
+    public void SaveOnboarding(OnboardingCase item) => _onboarding[item.Id] = item;
+    public IReadOnlyList<LeaveRequest> ListLeave(Guid tenantId) =>
+        _leave.Values.Where(l => l.TenantId == tenantId).OrderByDescending(l => l.From).ToList();
+    public LeaveRequest? FindLeave(Guid tenantId, Guid id) =>
+        _leave.TryGetValue(id, out var l) && l.TenantId == tenantId ? l : null;
+    public void SaveLeave(LeaveRequest item) => _leave[item.Id] = item;
+    public IReadOnlyList<AttendanceRecord> ListAttendance(Guid tenantId, DateOnly? date) =>
+        _attendance.Values.Where(a => a.TenantId == tenantId && (date is null || a.Date == date))
+            .OrderBy(a => a.EmployeeCode).ToList();
+    public AttendanceRecord? FindAttendance(Guid tenantId, string employeeCode, DateOnly date) =>
+        _attendance.Values.FirstOrDefault(a => a.TenantId == tenantId && a.Date == date &&
+            a.EmployeeCode.Equals(employeeCode, StringComparison.OrdinalIgnoreCase));
+    public void SaveAttendance(AttendanceRecord item) => _attendance[item.Id] = item;
     public void AddAudit(AuditEntry entry) => _audit.Add(entry);
     public IReadOnlyList<AuditEntry> ListAudit(Guid tenantId) =>
         _audit.Where(a => a.TenantId == tenantId).OrderByDescending(a => a.At).ToList();
