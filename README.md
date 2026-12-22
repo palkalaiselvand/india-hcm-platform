@@ -12,7 +12,7 @@ customisable — statutory rules are effective-dated data, not code.
 📋 Full build plan: [`docs/PLAN.md`](docs/PLAN.md) ·
 Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-db-tenancy.md)
 
-## Status: Phase 0 scaffold ✅
+## Status: Phase 1 — HR Core + employee import ✅
 - [x] Modular monolith skeleton (Domain / Application / Infrastructure / API)
 - [x] Tenant signup + tenant-scoped login, JWT carrying `tenant_id` + roles
 - [x] RBAC permissions (`employee.read/write`, `payroll.approve`, `tax.manage`, …)
@@ -21,7 +21,10 @@ Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-d
 - [x] Responsive design system + Next.js shell (mobile bottom-nav, desktop sidebar)
 - [x] Demo seed: two isolated tenants (TechNova, Shree Manufacturing)
 - [x] Cross-tenant isolation tests over HTTP
-- [ ] Phase 1: HR Core, Onboarding, Time/Leave, Payroll, Tax v1, PostgreSQL store
+- [x] Phase 1 HR Core: departments, locations, lifecycle status, org chart, HR summary
+- [x] Employee CSV import: template, dry-run validation, per-row errors, commit valid rows
+- [x] Employees + Import web screens (responsive)
+- [ ] Next: Onboarding, Time/Leave, Payroll, Tax v1, PostgreSQL store
 
 ## Run it
 ```bash
@@ -49,7 +52,13 @@ with `SeedDemo=false` and set a real `Auth:SigningKey` from a secret store.
 POST /api/v1/tenants/signup     create workspace + tenant admin
 POST /api/v1/auth/login         tenant-scoped login → JWT
 GET  /api/v1/me                 current user, tenant, permissions
-GET  /api/v1/employees          tenant-scoped list      (employee.read)
+GET  /api/v1/employees          search/filter/paginate  (employee.read)
+PUT  /api/v1/employees/{id}     update                  (employee.write)
+POST /api/v1/employees/{id}/status  lifecycle status    (employee.write)
+GET  /api/v1/employees/import/template                  (employee.write)
+POST /api/v1/employees/import?dryRun=true|false  CSV    (employee.write)
+GET|POST /api/v1/departments, /api/v1/locations
+GET  /api/v1/hr/summary, /api/v1/org-chart
 GET  /api/v1/employees/{id}     other tenant's id → 404 (employee.read)
 POST /api/v1/employees          create                  (employee.write)
 GET  /api/v1/audit              tenant audit trail      (audit.read)
