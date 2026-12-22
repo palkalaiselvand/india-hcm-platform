@@ -71,7 +71,7 @@ public class TenancyAndAuthTests : IClassFixture<WebApplicationFactory<Program>>
         // …nor in its list.
         var listB = await _client.SendAsync(Authed(HttpMethod.Get, "/api/v1/employees", tokenB));
         var employeesB = await listB.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(0, employeesB.GetArrayLength());
+        Assert.Equal(0, employeesB.GetProperty("total").GetInt32());
 
         // Same employee code in another tenant is allowed (unique per tenant, not global).
         var sameCode = await _client.SendAsync(Authed(HttpMethod.Post, "/api/v1/employees", tokenB,
@@ -121,8 +121,9 @@ public class TenancyAndAuthTests : IClassFixture<WebApplicationFactory<Program>>
         var token = json.GetProperty("token").GetString()!;
 
         var list = await _client.SendAsync(Authed(HttpMethod.Get, "/api/v1/employees", token));
-        var employees = await list.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(3, employees.GetArrayLength());
+        var page = await list.Content.ReadFromJsonAsync<JsonElement>();
+        var employees = page.GetProperty("items");
+        Assert.Equal(3, page.GetProperty("total").GetInt32());
         Assert.All(employees.EnumerateArray(),
             e => Assert.StartsWith("TN-", e.GetProperty("employeeCode").GetString()));
     }
