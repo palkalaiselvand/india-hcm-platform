@@ -26,6 +26,15 @@ public interface IHcmStore
     Department EnsureDepartment(Guid tenantId, string name);
     IReadOnlyList<WorkLocation> ListLocations(Guid tenantId);
     WorkLocation EnsureLocation(Guid tenantId, string name, string city = "", string state = "");
+    IReadOnlyList<OnboardingCase> ListOnboarding(Guid tenantId);
+    OnboardingCase? FindOnboarding(Guid tenantId, Guid id);
+    void SaveOnboarding(OnboardingCase item);
+    IReadOnlyList<LeaveRequest> ListLeave(Guid tenantId);
+    LeaveRequest? FindLeave(Guid tenantId, Guid id);
+    void SaveLeave(LeaveRequest item);
+    IReadOnlyList<AttendanceRecord> ListAttendance(Guid tenantId, DateOnly? date);
+    AttendanceRecord? FindAttendance(Guid tenantId, string employeeCode, DateOnly date);
+    void SaveAttendance(AttendanceRecord item);
     void AddAudit(AuditEntry entry);
     IReadOnlyList<AuditEntry> ListAudit(Guid tenantId);
 }
