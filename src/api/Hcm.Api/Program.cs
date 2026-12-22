@@ -13,6 +13,7 @@ builder.Services.AddSingleton<ITokenService>(_ => new JwtTokenService(
 builder.Services.AddSingleton<TenantOnboardingService>();
 builder.Services.AddSingleton<AuthService>();
 builder.Services.AddSingleton<EmployeeImportService>();
+builder.Services.AddSingleton<PayrollService>();
 builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
     p.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod())); // tighten per-environment in Phase 1
 
@@ -403,6 +404,91 @@ app.MapGet("/api/v1/leave/balance/{employeeCode}", (string employeeCode, HttpCon
     }));
 });
 
+
+// ---- Payroll + customisable Tax ----
+app.MapGet("/api/v1/tax/rules", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.PayrollRead, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(store.GetTaxRules(user.TenantId));
+});
+app.MapPut("/api/v1/tax/rules", (TaxRuleSet rules, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.TaxManage, out var user);
+    if (gate != Results.Empty) return gate;
+    var current = store.GetTaxRules(user.TenantId);
+    var published = rules with { Version = current.Version + 1 };
+    store.SaveTaxRules(user.TenantId, published);
+    store.AddAudit(new AuditEntry(Guid.NewGuid(), user.TenantId, user.UserId,
+        $"tax.rules.v{published.Version}", "TaxRuleSet", published.FinancialYear, DateTimeOffset.UtcNow));
+    return Results.Ok(published);
+});
+app.MapPost("/api/v1/tax/calculate", (TaxCalcRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.PayrollRead, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(TaxEngine.AnnualIncomeTax(store.GetTaxRules(user.TenantId),
+        req.AnnualGross, req.Regime ?? "New", req.AnnualDeductions ?? 0));
+});
+app.MapPost("/api/v1/payroll/salaries", (SalaryRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    if (store.FindEmployeeByCode(user.TenantId, req.EmployeeCode) is null) return Results.NotFound();
+    if (req.MonthlyBasic < 0 || req.MonthlyHra < 0 || req.MonthlyAllowances < 0)
+        return Results.BadRequest(new { error = "Salary components cannot be negative." });
+    var salary = new SalaryAssignment(Guid.NewGuid(), user.TenantId, req.EmployeeCode,
+        req.MonthlyBasic, req.MonthlyHra, req.MonthlyAllowances, req.State ?? "Karnataka",
+        req.Regime ?? "New", req.AnnualDeductions ?? 0);
+    store.SaveSalary(salary);
+    return Results.Ok(salary);
+});
+app.MapGet("/api/v1/payroll/salaries", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.PayrollRead, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(store.ListSalaries(user.TenantId));
+});
+app.MapPost("/api/v1/payroll/runs", (PayrollRunRequest req, HttpContext ctx, ITokenService tokens,
+    PayrollService payroll, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.PayrollRead, out var user);
+    if (gate != Results.Empty) return gate;
+    if (!System.Text.RegularExpressions.Regex.IsMatch(req.Month ?? "", @"^\d{4}-(0[1-9]|1[0-2])$"))
+        return Results.BadRequest(new { error = "Month must be yyyy-MM." });
+    if (store.ListSalaries(user.TenantId).Count == 0)
+        return Results.BadRequest(new { error = "Assign salaries before running payroll." });
+    var run = payroll.RunPreview(user.TenantId, req.Month!);
+    return Results.Created($"/api/v1/payroll/runs/{run.Id}",
+        new { run, payslips = store.ListPayslips(user.TenantId, run.Id) });
+});
+app.MapGet("/api/v1/payroll/runs", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.PayrollRead, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(store.ListPayrollRuns(user.TenantId));
+});
+app.MapGet("/api/v1/payroll/runs/{id:guid}/payslips", (Guid id, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.PayrollRead, out var user);
+    if (gate != Results.Empty) return gate;
+    if (store.FindPayrollRun(user.TenantId, id) is null) return Results.NotFound();
+    return Results.Ok(store.ListPayslips(user.TenantId, id));
+});
+app.MapPost("/api/v1/payroll/runs/{id:guid}/approve", (Guid id, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.PayrollApprove, out var user);
+    if (gate != Results.Empty) return gate;
+    var run = store.FindPayrollRun(user.TenantId, id);
+    if (run is null) return Results.NotFound();
+    if (run.Status != "Preview") return Results.Conflict(new { error = $"Run is already {run.Status}; approved payroll is immutable." });
+    var approved = run with { Status = "Approved" };
+    store.SavePayrollRun(approved);
+    store.AddAudit(new AuditEntry(Guid.NewGuid(), user.TenantId, user.UserId,
+        "payroll.approved", "PayrollRun", id.ToString(), DateTimeOffset.UtcNow));
+    return Results.Ok(approved);
+});
+
 app.MapGet("/api/v1/audit", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
 {
     var gate = Require(ctx, tokens, Permissions.AuditRead, out var user);
@@ -444,3 +530,8 @@ public sealed record JoinRequest(string EmployeeCode);
 public sealed record ClockRequest(string EmployeeCode, string? Source);
 public sealed record LeaveRequestBody(string EmployeeCode, string LeaveType, DateOnly From, DateOnly To, string? Reason);
 public sealed record DecisionRequest(string Decision);
+
+public sealed record TaxCalcRequest(decimal AnnualGross, string? Regime, decimal? AnnualDeductions);
+public sealed record SalaryRequest(string EmployeeCode, decimal MonthlyBasic, decimal MonthlyHra,
+    decimal MonthlyAllowances, string? State, string? Regime, decimal? AnnualDeductions);
+public sealed record PayrollRunRequest(string? Month);
