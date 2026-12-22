@@ -51,3 +51,12 @@ a { color: var(--brand); }
 .muted { color: var(--muted); }
 .error { color: var(--danger); }
 .stat { font-size: 32px; font-weight: 700; }
+
+.toolbar { display: flex; flex-wrap: wrap; gap: var(--space-3); margin: var(--space-4) 0; align-items: center; }
+.toolbar input { flex: 1 1 220px; padding: 12px; border: 1px solid var(--border);
+  border-radius: var(--radius-sm); background: var(--surface); color: var(--text); min-height: 44px; }
+.btn-auto { width: auto; text-decoration: none; display: inline-flex; align-items: center; }
+.badge { background: var(--surface-muted); border: 1px solid var(--border); border-radius: 999px;
+  padding: 2px 10px; font-size: 12px; font-weight: 600; }
+textarea { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--text); font-family: ui-monospace, monospace; width: 100%; }
