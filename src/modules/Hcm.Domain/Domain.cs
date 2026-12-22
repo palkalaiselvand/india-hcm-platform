@@ -1,0 +1,67 @@
+namespace Hcm.Domain;
+
+/// <summary>Every tenant-owned entity carries TenantId. No exceptions.</summary>
+public interface ITenantOwned { Guid TenantId { get; } }
+
+public sealed record Tenant(Guid Id, string Name, string Slug, string Plan, DateTimeOffset CreatedAt, bool IsActive = true);
+
+public sealed record User(
+    Guid Id, Guid TenantId, string FullName, string Email, string PasswordHash,
+    IReadOnlyList<string> Roles, DateTimeOffset CreatedAt) : ITenantOwned;
+
+public sealed record Employee(
+    Guid Id, Guid TenantId, string EmployeeCode, string FullName, string Email,
+    string Department, string Designation, DateOnly JoiningDate) : ITenantOwned;
+
+public sealed record AuditEntry(
+    Guid Id, Guid TenantId, Guid ActorUserId, string Action, string Entity, string EntityId,
+    DateTimeOffset At) : ITenantOwned;
+
+public static class Permissions
+{
+    public const string EmployeeRead = "employee.read";
+    public const string EmployeeWrite = "employee.write";
+    public const string PayrollRead = "payroll.read";
+    public const string PayrollApprove = "payroll.approve";
+    public const string TaxManage = "tax.manage";
+    public const string TenantAdmin = "tenant.admin";
+    public const string AuditRead = "audit.read";
+}
+
+public static class Roles
+{
+    public const string TenantAdmin = "TenantAdmin";
+    public const string HrAdmin = "HrAdmin";
+    public const string PayrollAdmin = "PayrollAdmin";
+    public const string Manager = "Manager";
+    public const string Employee = "Employee";
+    public const string Auditor = "Auditor";
+
+    private static readonly IReadOnlyDictionary<string, string[]> Map = new Dictionary<string, string[]>
+    {
+        [TenantAdmin] = [Permissions.EmployeeRead, Permissions.EmployeeWrite, Permissions.PayrollRead,
+            Permissions.PayrollApprove, Permissions.TaxManage, Permissions.TenantAdmin, Permissions.AuditRead],
+        [HrAdmin] = [Permissions.EmployeeRead, Permissions.EmployeeWrite, Permissions.AuditRead],
+        [PayrollAdmin] = [Permissions.EmployeeRead, Permissions.PayrollRead, Permissions.PayrollApprove, Permissions.TaxManage],
+        [Manager] = [Permissions.EmployeeRead],
+        [Employee] = [],
+        [Auditor] = [Permissions.EmployeeRead, Permissions.PayrollRead, Permissions.AuditRead],
+    };
+
+    public static IReadOnlyList<string> PermissionsFor(IEnumerable<string> roles) =>
+        roles.SelectMany(r => Map.TryGetValue(r, out var p) ? p : []).Distinct().ToList();
+
+    public static bool Has(IEnumerable<string> roles, string permission) =>
+        PermissionsFor(roles).Contains(permission);
+}
+
+public static class Slug
+{
+    public static string From(string name)
+    {
+        var chars = name.Trim().ToLowerInvariant()
+            .Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray();
+        var slug = string.Join('-', new string(chars).Split('-', StringSplitOptions.RemoveEmptyEntries));
+        return slug.Length == 0 ? "tenant" : slug;
+    }
+}
