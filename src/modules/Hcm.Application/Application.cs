@@ -66,6 +66,16 @@ public interface IHcmStore
     IReadOnlyList<AttendanceRegularization> ListRegularizations(Guid tenantId);
     AttendanceRegularization? FindRegularization(Guid tenantId, Guid id);
     void SaveRegularization(AttendanceRegularization item);
+    IReadOnlyList<Goal> ListGoals(Guid tenantId, string? employeeCode = null);
+    Goal? FindGoal(Guid tenantId, Guid id);
+    void SaveGoal(Goal item);
+    IReadOnlyList<PerformanceReview> ListReviews(Guid tenantId, string? employeeCode = null);
+    void SaveReview(PerformanceReview item);
+    IReadOnlyList<EmployeeDocument> ListDocuments(Guid tenantId, string? employeeCode = null);
+    void SaveDocument(EmployeeDocument item);
+    IReadOnlyList<ExpenseClaim> ListExpenses(Guid tenantId, string? employeeCode = null);
+    ExpenseClaim? FindExpense(Guid tenantId, Guid id);
+    void SaveExpense(ExpenseClaim item);
     void AddAudit(AuditEntry entry);
     IReadOnlyList<AuditEntry> ListAudit(Guid tenantId);
 }

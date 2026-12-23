@@ -907,6 +907,115 @@ app.MapGet("/api/v1/leave/accrual/{employeeCode}", (string employeeCode, HttpCon
     }));
 });
 
+
+// ---- Performance, documents, expenses ----
+app.MapPost("/api/v1/goals", (GoalRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    if (store.FindEmployeeByCode(user.TenantId, req.EmployeeCode) is null) return Results.NotFound();
+    var totalWeight = store.ListGoals(user.TenantId, req.EmployeeCode)
+        .Where(g => g.Status == "Active").Sum(g => g.Weightage) + req.Weightage;
+    if (totalWeight > 100) return Results.BadRequest(new { error = $"Goal weightage would exceed 100% (now {totalWeight}%)." });
+    var goal = new Goal(Guid.NewGuid(), user.TenantId, req.EmployeeCode, req.Title,
+        req.Description ?? "", req.Weightage, 0, "Active", req.DueDate);
+    store.SaveGoal(goal);
+    return Results.Created($"/api/v1/goals/{goal.Id}", goal);
+});
+app.MapGet("/api/v1/goals", (HttpContext ctx, ITokenService tokens, IHcmStore store, string? employeeCode) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(store.ListGoals(user.TenantId, employeeCode));
+});
+app.MapPost("/api/v1/goals/{id:guid}/progress", (Guid id, ProgressRequest req,
+    HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    var goal = store.FindGoal(user.TenantId, id);
+    if (goal is null) return Results.NotFound();
+    var progress = Math.Clamp(req.Progress, 0, 100);
+    var updated = goal with { Progress = progress, Status = progress == 100 ? "Completed" : "Active" };
+    store.SaveGoal(updated);
+    return Results.Ok(updated);
+});
+app.MapPost("/api/v1/reviews", (ReviewRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    if (req.SelfRating is < 0 or > 5 || req.ManagerRating is < 0 or > 5)
+        return Results.BadRequest(new { error = "Ratings must be 0-5." });
+    var review = new PerformanceReview(Guid.NewGuid(), user.TenantId, req.EmployeeCode,
+        req.Cycle, req.SelfRating, req.ManagerRating, req.Comments ?? "", "Submitted");
+    store.SaveReview(review);
+    return Results.Created($"/api/v1/reviews/{review.Id}", review);
+});
+app.MapGet("/api/v1/reviews", (HttpContext ctx, ITokenService tokens, IHcmStore store, string? employeeCode) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(store.ListReviews(user.TenantId, employeeCode));
+});
+app.MapPost("/api/v1/documents", (DocumentRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    if (store.FindEmployeeByCode(user.TenantId, req.EmployeeCode) is null) return Results.NotFound();
+    // Only the masked number is stored — raw PAN/Aadhaar never persists.
+    var doc = new EmployeeDocument(Guid.NewGuid(), user.TenantId, req.EmployeeCode,
+        req.DocType, Masking.Mask(req.Number), req.FileName ?? "", "PendingVerification");
+    store.SaveDocument(doc);
+    return Results.Created($"/api/v1/documents/{doc.Id}", doc);
+});
+app.MapGet("/api/v1/documents", (HttpContext ctx, ITokenService tokens, IHcmStore store, string? employeeCode) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(store.ListDocuments(user.TenantId, employeeCode));
+});
+app.MapPost("/api/v1/expenses", (ExpenseRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    if (req.Amount <= 0) return Results.BadRequest(new { error = "Amount must be positive." });
+    if (store.FindEmployeeByCode(user.TenantId, req.EmployeeCode) is null) return Results.NotFound();
+    var claim = new ExpenseClaim(Guid.NewGuid(), user.TenantId, req.EmployeeCode,
+        req.Category, req.Amount, req.ExpenseDate, req.Description ?? "", "Pending");
+    store.SaveExpense(claim);
+    return Results.Created($"/api/v1/expenses/{claim.Id}", claim);
+});
+app.MapGet("/api/v1/expenses", (HttpContext ctx, ITokenService tokens, IHcmStore store, string? employeeCode) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    var items = store.ListExpenses(user.TenantId, employeeCode);
+    return Results.Ok(new
+    {
+        items,
+        pendingTotal = items.Where(e => e.Status == "Pending").Sum(e => e.Amount),
+        approvedTotal = items.Where(e => e.Status == "Approved").Sum(e => e.Amount),
+    });
+});
+app.MapPost("/api/v1/expenses/{id:guid}/decision", (Guid id, DecisionRequest req,
+    HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.LeaveApprove, out var user);
+    if (gate != Results.Empty) return gate;
+    var claim = store.FindExpense(user.TenantId, id);
+    if (claim is null) return Results.NotFound();
+    if (claim.Status != "Pending") return Results.Conflict(new { error = $"Already {claim.Status}." });
+    var updated = claim with { Status = req.Decision };
+    store.SaveExpense(updated);
+    var emp = store.FindEmployeeByCode(user.TenantId, claim.EmployeeCode);
+    if (emp is not null)
+        store.AddNotification(new Notification(Guid.NewGuid(), user.TenantId, emp.Email,
+            $"Expense {req.Decision.ToLowerInvariant()}",
+            $"Your {claim.Category} claim of ₹{claim.Amount:N0} was {req.Decision.ToLowerInvariant()}.",
+            "email", "Queued", DateTimeOffset.UtcNow));
+    return Results.Ok(updated);
+});
+
 app.MapGet("/api/v1/audit", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
 {
     var gate = Require(ctx, tokens, Permissions.AuditRead, out var user);
@@ -975,3 +1084,9 @@ public sealed record HolidayRequest(DateOnly Date, string Name, string? Kind);
 public sealed record ShiftRequest(string Name, TimeOnly Start, TimeOnly End, int? GraceMinutes);
 public sealed record RegularizeRequest(string EmployeeCode, DateOnly Date, string Reason);
 public sealed record StructureRequest(decimal AnnualCtc, decimal? BasicPercent, decimal? HraPercentOfBasic);
+
+public sealed record GoalRequest(string EmployeeCode, string Title, string? Description, int Weightage, DateOnly DueDate);
+public sealed record ProgressRequest(int Progress);
+public sealed record ReviewRequest(string EmployeeCode, string Cycle, int SelfRating, int ManagerRating, string? Comments);
+public sealed record DocumentRequest(string EmployeeCode, string DocType, string Number, string? FileName);
+public sealed record ExpenseRequest(string EmployeeCode, string Category, decimal Amount, DateOnly ExpenseDate, string? Description);

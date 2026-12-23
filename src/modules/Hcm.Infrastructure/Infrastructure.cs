@@ -35,6 +35,10 @@ public sealed class InMemoryHcmStore : IHcmStore
     private readonly ConcurrentDictionary<Guid, Holiday> _holidays = new();
     private readonly ConcurrentDictionary<Guid, Shift> _shifts = new();
     private readonly ConcurrentDictionary<Guid, AttendanceRegularization> _regularizations = new();
+    private readonly ConcurrentDictionary<Guid, Goal> _goals = new();
+    private readonly ConcurrentDictionary<Guid, PerformanceReview> _reviews = new();
+    private readonly ConcurrentDictionary<Guid, EmployeeDocument> _documents = new();
+    private readonly ConcurrentDictionary<Guid, ExpenseClaim> _expenses = new();
 
     public Tenant? FindTenantBySlug(string slug) =>
         _tenants.Values.FirstOrDefault(t => t.Slug == slug);
@@ -173,6 +177,22 @@ public sealed class InMemoryHcmStore : IHcmStore
     public AttendanceRegularization? FindRegularization(Guid tenantId, Guid id) =>
         _regularizations.TryGetValue(id, out var r) && r.TenantId == tenantId ? r : null;
     public void SaveRegularization(AttendanceRegularization item) => _regularizations[item.Id] = item;
+    public IReadOnlyList<Goal> ListGoals(Guid tenantId, string? employeeCode = null) =>
+        _goals.Values.Where(g => g.TenantId == tenantId && (employeeCode is null || g.EmployeeCode == employeeCode)).ToList();
+    public Goal? FindGoal(Guid tenantId, Guid id) =>
+        _goals.TryGetValue(id, out var g) && g.TenantId == tenantId ? g : null;
+    public void SaveGoal(Goal item) => _goals[item.Id] = item;
+    public IReadOnlyList<PerformanceReview> ListReviews(Guid tenantId, string? employeeCode = null) =>
+        _reviews.Values.Where(r => r.TenantId == tenantId && (employeeCode is null || r.EmployeeCode == employeeCode)).ToList();
+    public void SaveReview(PerformanceReview item) => _reviews[item.Id] = item;
+    public IReadOnlyList<EmployeeDocument> ListDocuments(Guid tenantId, string? employeeCode = null) =>
+        _documents.Values.Where(d => d.TenantId == tenantId && (employeeCode is null || d.EmployeeCode == employeeCode)).ToList();
+    public void SaveDocument(EmployeeDocument item) => _documents[item.Id] = item;
+    public IReadOnlyList<ExpenseClaim> ListExpenses(Guid tenantId, string? employeeCode = null) =>
+        _expenses.Values.Where(e => e.TenantId == tenantId && (employeeCode is null || e.EmployeeCode == employeeCode)).ToList();
+    public ExpenseClaim? FindExpense(Guid tenantId, Guid id) =>
+        _expenses.TryGetValue(id, out var e) && e.TenantId == tenantId ? e : null;
+    public void SaveExpense(ExpenseClaim item) => _expenses[item.Id] = item;
     public void AddAudit(AuditEntry entry) => _audit.Add(entry);
     public IReadOnlyList<AuditEntry> ListAudit(Guid tenantId) =>
         _audit.Where(a => a.TenantId == tenantId).OrderByDescending(a => a.At).ToList();

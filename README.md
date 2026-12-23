@@ -38,7 +38,10 @@ Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-d
 - [x] SSO OIDC authorization-code flow (config-gated) + SMTP notification dispatch
 - [x] Holiday calendar (India seed + tenant custom), leave counts working days only, monthly accrual
 - [x] Shifts, attendance regularization with approval, CTC salary-structure breakup
-- [ ] Next: performance/goals, documents, production hardening
+- [x] Performance: goals with 100% weightage guard + progress, review cycles
+- [x] Employee documents (masked PAN/Aadhaar only — raw numbers never stored)
+- [x] Expense claims with approval, totals, employee notification
+- [ ] Next: recruitment/ATS, assets, production hardening
 
 ## Run it
 ```bash

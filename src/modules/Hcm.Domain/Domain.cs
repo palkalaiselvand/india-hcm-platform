@@ -227,3 +227,23 @@ public sealed record SalaryStructure(decimal AnnualCtc, decimal BasicPercent = 4
         };
     }
 }
+
+public sealed record Goal(Guid Id, Guid TenantId, string EmployeeCode, string Title,
+    string Description, int Weightage, int Progress, string Status, DateOnly DueDate) : ITenantOwned;
+public sealed record PerformanceReview(Guid Id, Guid TenantId, string EmployeeCode, string Cycle,
+    int SelfRating, int ManagerRating, string Comments, string Status) : ITenantOwned;
+public sealed record EmployeeDocument(Guid Id, Guid TenantId, string EmployeeCode, string DocType,
+    string MaskedNumber, string FileName, string Status) : ITenantOwned;
+public sealed record ExpenseClaim(Guid Id, Guid TenantId, string EmployeeCode, string Category,
+    decimal Amount, DateOnly ExpenseDate, string Description, string Status) : ITenantOwned;
+
+public static class Masking
+{
+    /// <summary>PAN ABCDE1234F -> ABC****34F style; Aadhaar -> XXXX-XXXX-1234.</summary>
+    public static string Mask(string value)
+    {
+        var v = value.Replace(" ", "").Replace("-", "");
+        if (v.Length <= 4) return "XXXX";
+        return new string('X', v.Length - 4) + v[^4..];
+    }
+}

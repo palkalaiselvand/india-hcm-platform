@@ -394,6 +394,54 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
         """, ("id", r.Id), ("t", r.TenantId), ("c", r.EmployeeCode),
         ("d", r.Date.ToDateTime(TimeOnly.MinValue)), ("r", r.Reason), ("st", r.Status));
 
+    public IReadOnlyList<Goal> ListGoals(Guid tenantId, string? employeeCode = null) => Query(tenantId,
+        "SELECT * FROM goals WHERE tenant_id=@t AND (@c IS NULL OR employee_code=@c) ORDER BY due_date",
+        r => new Goal(G(r, "id"), G(r, "tenant_id"), S(r, "employee_code"), S(r, "title"),
+            S(r, "description"), r.GetInt32(r.GetOrdinal("weightage")),
+            r.GetInt32(r.GetOrdinal("progress")), S(r, "status"), DO(r, "due_date")),
+        ("t", tenantId), ("c", employeeCode));
+    public Goal? FindGoal(Guid tenantId, Guid id) => ListGoals(tenantId).FirstOrDefault(g => g.Id == id);
+    public void SaveGoal(Goal g) => Exec(g.TenantId, """
+        INSERT INTO goals(id,tenant_id,employee_code,title,description,weightage,progress,status,due_date)
+        VALUES(@id,@t,@c,@title,@d,@w,@p,@st,@due)
+        ON CONFLICT(id) DO UPDATE SET progress=@p, status=@st
+        """, ("id", g.Id), ("t", g.TenantId), ("c", g.EmployeeCode), ("title", g.Title),
+        ("d", g.Description), ("w", g.Weightage), ("p", g.Progress), ("st", g.Status),
+        ("due", g.DueDate.ToDateTime(TimeOnly.MinValue)));
+    public IReadOnlyList<PerformanceReview> ListReviews(Guid tenantId, string? employeeCode = null) =>
+        Query(tenantId, "SELECT * FROM performance_reviews WHERE tenant_id=@t AND (@c IS NULL OR employee_code=@c)",
+            r => new PerformanceReview(G(r, "id"), G(r, "tenant_id"), S(r, "employee_code"),
+                S(r, "cycle"), r.GetInt32(r.GetOrdinal("self_rating")),
+                r.GetInt32(r.GetOrdinal("manager_rating")), S(r, "comments"), S(r, "status")),
+            ("t", tenantId), ("c", employeeCode));
+    public void SaveReview(PerformanceReview r) => Exec(r.TenantId, """
+        INSERT INTO performance_reviews(id,tenant_id,employee_code,cycle,self_rating,manager_rating,comments,status)
+        VALUES(@id,@t,@c,@cycle,@self,@mgr,@comments,@st)
+        """, ("id", r.Id), ("t", r.TenantId), ("c", r.EmployeeCode), ("cycle", r.Cycle),
+        ("self", r.SelfRating), ("mgr", r.ManagerRating), ("comments", r.Comments), ("st", r.Status));
+    public IReadOnlyList<EmployeeDocument> ListDocuments(Guid tenantId, string? employeeCode = null) =>
+        Query(tenantId, "SELECT * FROM employee_documents WHERE tenant_id=@t AND (@c IS NULL OR employee_code=@c)",
+            r => new EmployeeDocument(G(r, "id"), G(r, "tenant_id"), S(r, "employee_code"),
+                S(r, "doc_type"), S(r, "masked_number"), S(r, "file_name"), S(r, "status")),
+            ("t", tenantId), ("c", employeeCode));
+    public void SaveDocument(EmployeeDocument d) => Exec(d.TenantId,
+        "INSERT INTO employee_documents(id,tenant_id,employee_code,doc_type,masked_number,file_name,status) VALUES(@id,@t,@c,@type,@masked,@file,@st)",
+        ("id", d.Id), ("t", d.TenantId), ("c", d.EmployeeCode), ("type", d.DocType),
+        ("masked", d.MaskedNumber), ("file", d.FileName), ("st", d.Status));
+    public IReadOnlyList<ExpenseClaim> ListExpenses(Guid tenantId, string? employeeCode = null) =>
+        Query(tenantId, "SELECT * FROM expense_claims WHERE tenant_id=@t AND (@c IS NULL OR employee_code=@c) ORDER BY expense_date DESC",
+            r => new ExpenseClaim(G(r, "id"), G(r, "tenant_id"), S(r, "employee_code"),
+                S(r, "category"), D(r, "amount"), DO(r, "expense_date"), S(r, "description"), S(r, "status")),
+            ("t", tenantId), ("c", employeeCode));
+    public ExpenseClaim? FindExpense(Guid tenantId, Guid id) =>
+        ListExpenses(tenantId).FirstOrDefault(e => e.Id == id);
+    public void SaveExpense(ExpenseClaim e) => Exec(e.TenantId, """
+        INSERT INTO expense_claims(id,tenant_id,employee_code,category,amount,expense_date,description,status)
+        VALUES(@id,@t,@c,@cat,@amt,@d,@desc,@st) ON CONFLICT(id) DO UPDATE SET status=@st
+        """, ("id", e.Id), ("t", e.TenantId), ("c", e.EmployeeCode), ("cat", e.Category),
+        ("amt", e.Amount), ("d", e.ExpenseDate.ToDateTime(TimeOnly.MinValue)),
+        ("desc", e.Description), ("st", e.Status));
+
     // Audit
     public void AddAudit(AuditEntry a) => Exec(a.TenantId,
         "INSERT INTO audit_log(id,tenant_id,actor_user_id,action,entity,entity_id,at) VALUES(@id,@t,@actor,@action,@entity,@eid,@at)",
