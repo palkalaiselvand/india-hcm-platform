@@ -207,7 +207,7 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
         r.IsDBNull(r.GetOrdinal("check_out")) ? null : DTO(r, "check_out"),
         S(r, "status"), S(r, "source"));
     public IReadOnlyList<AttendanceRecord> ListAttendance(Guid tenantId, DateOnly? date) => Query(tenantId,
-        "SELECT * FROM attendance_records WHERE tenant_id=@t AND (@d IS NULL OR date=@d) ORDER BY employee_code",
+        "SELECT * FROM attendance_records WHERE tenant_id=@t AND (@d::date IS NULL OR date=@d) ORDER BY employee_code",
         MapAttendance, ("t", tenantId), ("d", date?.ToDateTime(TimeOnly.MinValue)));
     public AttendanceRecord? FindAttendance(Guid tenantId, string code, DateOnly date) => Query(tenantId,
         "SELECT * FROM attendance_records WHERE tenant_id=@t AND employee_code=@c AND date=@d",
@@ -342,7 +342,7 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
         ("id", n.Id), ("t", n.TenantId), ("e", n.RecipientEmail), ("s", n.Subject),
         ("b", n.Body), ("ch", n.Channel), ("st", n.Status), ("at", n.CreatedAt));
     public IReadOnlyList<Notification> ListNotifications(Guid tenantId, string? recipientEmail = null) =>
-        Query(tenantId, "SELECT * FROM notifications WHERE tenant_id=@t AND (@e IS NULL OR recipient_email=@e) ORDER BY created_at DESC LIMIT 100",
+        Query(tenantId, "SELECT * FROM notifications WHERE tenant_id=@t AND (@e::text IS NULL OR recipient_email=@e) ORDER BY created_at DESC LIMIT 100",
             r => new Notification(G(r, "id"), G(r, "tenant_id"), S(r, "recipient_email"),
                 S(r, "subject"), S(r, "body"), S(r, "channel"), S(r, "status"), DTO(r, "created_at")),
             ("t", tenantId), ("e", recipientEmail));
@@ -365,7 +365,7 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
         ("st", status), ("t", tenantId), ("id", id));
 
     public IReadOnlyList<Holiday> ListHolidays(Guid tenantId, int? year = null) => Query(tenantId,
-        "SELECT * FROM holidays WHERE tenant_id=@t AND (@y IS NULL OR extract(year from date)=@y) ORDER BY date",
+        "SELECT * FROM holidays WHERE tenant_id=@t AND (@y::int IS NULL OR extract(year from date)=@y) ORDER BY date",
         r => new Holiday(G(r, "id"), G(r, "tenant_id"), DO(r, "date"), S(r, "name"), S(r, "kind")),
         ("t", tenantId), ("y", year));
     public void SaveHoliday(Holiday h) => Exec(h.TenantId,
@@ -395,7 +395,7 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
         ("d", r.Date.ToDateTime(TimeOnly.MinValue)), ("r", r.Reason), ("st", r.Status));
 
     public IReadOnlyList<Goal> ListGoals(Guid tenantId, string? employeeCode = null) => Query(tenantId,
-        "SELECT * FROM goals WHERE tenant_id=@t AND (@c IS NULL OR employee_code=@c) ORDER BY due_date",
+        "SELECT * FROM goals WHERE tenant_id=@t AND (@c::text IS NULL OR employee_code=@c) ORDER BY due_date",
         r => new Goal(G(r, "id"), G(r, "tenant_id"), S(r, "employee_code"), S(r, "title"),
             S(r, "description"), r.GetInt32(r.GetOrdinal("weightage")),
             r.GetInt32(r.GetOrdinal("progress")), S(r, "status"), DO(r, "due_date")),
@@ -409,7 +409,7 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
         ("d", g.Description), ("w", g.Weightage), ("p", g.Progress), ("st", g.Status),
         ("due", g.DueDate.ToDateTime(TimeOnly.MinValue)));
     public IReadOnlyList<PerformanceReview> ListReviews(Guid tenantId, string? employeeCode = null) =>
-        Query(tenantId, "SELECT * FROM performance_reviews WHERE tenant_id=@t AND (@c IS NULL OR employee_code=@c)",
+        Query(tenantId, "SELECT * FROM performance_reviews WHERE tenant_id=@t AND (@c::text IS NULL OR employee_code=@c)",
             r => new PerformanceReview(G(r, "id"), G(r, "tenant_id"), S(r, "employee_code"),
                 S(r, "cycle"), r.GetInt32(r.GetOrdinal("self_rating")),
                 r.GetInt32(r.GetOrdinal("manager_rating")), S(r, "comments"), S(r, "status")),
@@ -420,7 +420,7 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
         """, ("id", r.Id), ("t", r.TenantId), ("c", r.EmployeeCode), ("cycle", r.Cycle),
         ("self", r.SelfRating), ("mgr", r.ManagerRating), ("comments", r.Comments), ("st", r.Status));
     public IReadOnlyList<EmployeeDocument> ListDocuments(Guid tenantId, string? employeeCode = null) =>
-        Query(tenantId, "SELECT * FROM employee_documents WHERE tenant_id=@t AND (@c IS NULL OR employee_code=@c)",
+        Query(tenantId, "SELECT * FROM employee_documents WHERE tenant_id=@t AND (@c::text IS NULL OR employee_code=@c)",
             r => new EmployeeDocument(G(r, "id"), G(r, "tenant_id"), S(r, "employee_code"),
                 S(r, "doc_type"), S(r, "masked_number"), S(r, "file_name"), S(r, "status")),
             ("t", tenantId), ("c", employeeCode));
@@ -429,7 +429,7 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
         ("id", d.Id), ("t", d.TenantId), ("c", d.EmployeeCode), ("type", d.DocType),
         ("masked", d.MaskedNumber), ("file", d.FileName), ("st", d.Status));
     public IReadOnlyList<ExpenseClaim> ListExpenses(Guid tenantId, string? employeeCode = null) =>
-        Query(tenantId, "SELECT * FROM expense_claims WHERE tenant_id=@t AND (@c IS NULL OR employee_code=@c) ORDER BY expense_date DESC",
+        Query(tenantId, "SELECT * FROM expense_claims WHERE tenant_id=@t AND (@c::text IS NULL OR employee_code=@c) ORDER BY expense_date DESC",
             r => new ExpenseClaim(G(r, "id"), G(r, "tenant_id"), S(r, "employee_code"),
                 S(r, "category"), D(r, "amount"), DO(r, "expense_date"), S(r, "description"), S(r, "status")),
             ("t", tenantId), ("c", employeeCode));
@@ -453,7 +453,7 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
         """, ("id", j.Id), ("t", j.TenantId), ("title", j.Title), ("d", j.Department),
         ("loc", j.Location), ("n", j.Openings), ("st", j.Status));
     public IReadOnlyList<Candidate> ListCandidates(Guid tenantId, Guid? jobId = null) => Query(tenantId,
-        "SELECT * FROM candidates WHERE tenant_id=@t AND (@j IS NULL OR job_id=@j)",
+        "SELECT * FROM candidates WHERE tenant_id=@t AND (@j::uuid IS NULL OR job_id=@j)",
         r => new Candidate(G(r, "id"), G(r, "tenant_id"), G(r, "job_id"), S(r, "name"),
             S(r, "email"), S(r, "stage"), D(r, "expected_ctc")), ("t", tenantId), ("j", jobId));
     public Candidate? FindCandidate(Guid tenantId, Guid id) =>

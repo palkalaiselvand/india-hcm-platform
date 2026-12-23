@@ -1218,6 +1218,49 @@ app.MapPost("/api/v1/ai/ask", async (AiAskRequest req, HttpContext ctx, ITokenSe
     return Results.Ok(new { answer, source = "rules" });
 });
 
+
+// ---- Reports export (CSV) ----
+static string Csv(IEnumerable<string[]> rows) => string.Join("\n",
+    rows.Select(r => string.Join(",", r.Select(c => $"\"{c.Replace("\"", "\"\"")}\""))));
+app.MapGet("/api/v1/reports/employees.csv", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    var rows = new List<string[]> { new[] { "code", "name", "email", "department", "designation", "location", "status", "joining_date" } };
+    rows.AddRange(store.ListEmployees(user.TenantId).Select(e => new[]
+        { e.EmployeeCode, e.FullName, e.Email, e.Department, e.Designation, e.Location, e.Status, e.JoiningDate.ToString("yyyy-MM-dd") }));
+    return Results.Text(Csv(rows), "text/csv");
+});
+app.MapGet("/api/v1/reports/leave.csv", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    var rows = new List<string[]> { new[] { "employee", "type", "from", "to", "working_days", "status" } };
+    rows.AddRange(store.ListLeave(user.TenantId).Select(l => new[]
+        { l.EmployeeCode, l.LeaveType, l.From.ToString("yyyy-MM-dd"), l.To.ToString("yyyy-MM-dd"), l.Days.ToString(), l.Status }));
+    return Results.Text(Csv(rows), "text/csv");
+});
+app.MapGet("/api/v1/reports/expenses.csv", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    var rows = new List<string[]> { new[] { "employee", "category", "amount", "date", "status" } };
+    rows.AddRange(store.ListExpenses(user.TenantId).Select(e => new[]
+        { e.EmployeeCode, e.Category, e.Amount.ToString(), e.ExpenseDate.ToString("yyyy-MM-dd"), e.Status }));
+    return Results.Text(Csv(rows), "text/csv");
+});
+app.MapGet("/api/v1/reports/payroll/{runId:guid}.csv", (Guid runId, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.PayrollRead, out var user);
+    if (gate != Results.Empty) return gate;
+    if (store.FindPayrollRun(user.TenantId, runId) is null) return Results.NotFound();
+    var rows = new List<string[]> { new[] { "employee", "month", "gross", "pf", "esi", "pt", "tds", "net" } };
+    rows.AddRange(store.ListPayslips(user.TenantId, runId).Select(x => new[]
+        { x.EmployeeCode, x.Month, x.Gross.ToString(), x.Pf.ToString(), x.Esi.ToString(),
+          x.ProfessionalTax.ToString(), x.Tds.ToString(), x.Net.ToString() }));
+    return Results.Text(Csv(rows), "text/csv");
+});
+
 app.MapGet("/api/v1/audit", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
 {
     var gate = Require(ctx, tokens, Permissions.AuditRead, out var user);

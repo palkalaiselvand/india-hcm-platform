@@ -47,7 +47,10 @@ Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-d
 - [x] AI assistant (OpenAI-compatible config; deterministic tenant-data fallback)
 - [x] PWA: manifest, service worker (API never cached), installable
 - [x] Hardening: security headers, config CORS, readiness probe, production checklist
-- [ ] Next: multi-language (Hindi/Tamil), reports export, go-live
+- [x] Reports export CSV (employees, leave, expenses, payroll register)
+- [x] i18n foundation: English/Hindi/Tamil string tables
+- [x] Go-live dry run on fresh PostgreSQL (all migrations, full customer journey)
+- [ ] Next: pricing/billing, customer onboarding wizard polish
 
 ## Run it
 ```bash
