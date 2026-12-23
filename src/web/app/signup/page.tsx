@@ -18,7 +18,7 @@ export default function SignupPage() {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) { setMessage(data.error ?? "Signup failed."); return; }
-    window.localStorage.setItem("hcm-token", data.token);
+    window.localStorage.setItem("hcm_token", data.token);
     await fetch(`${API}/api/v1/billing/subscribe`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${data.token}` },
