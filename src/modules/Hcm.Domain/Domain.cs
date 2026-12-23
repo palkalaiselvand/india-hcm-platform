@@ -258,3 +258,22 @@ public static class CandidateStages
 }
 public sealed record Asset(Guid Id, Guid TenantId, string AssetTag, string Name, string Category,
     string? AssignedTo, string Status) : ITenantOwned;
+
+public sealed record PricingPlan(string Id, string Name, decimal PricePerEmployeeMonthly,
+    string[] Features, int MinEmployees);
+public static class PricingPlans
+{
+    public static readonly PricingPlan[] All =
+    [
+        new("starter", "Starter", 49, ["HR Core", "Leave", "ESS"], 1),
+        new("growth", "Growth", 99, ["HR Core", "Leave", "ESS", "Payroll", "Tax", "Compliance", "Marketplace"], 10),
+        new("enterprise", "Enterprise", 199, ["Everything", "SSO", "AI Assistant", "ATS", "Performance", "Priority Support"], 50),
+    ];
+    public static PricingPlan? Find(string id) =>
+        All.FirstOrDefault(p => p.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+}
+public sealed record Subscription(Guid Id, Guid TenantId, string PlanId, int EmployeeCount,
+    string Status, DateOnly CurrentPeriodEnd) : ITenantOwned;
+public sealed record Invoice(Guid Id, Guid TenantId, string Number, string PlanId,
+    int EmployeeCount, decimal Subtotal, decimal Gst, decimal Total,
+    string Status, DateOnly IssuedOn) : ITenantOwned;

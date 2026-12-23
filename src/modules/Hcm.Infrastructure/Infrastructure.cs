@@ -42,6 +42,8 @@ public sealed class InMemoryHcmStore : IHcmStore
     private readonly ConcurrentDictionary<Guid, JobOpening> _jobs = new();
     private readonly ConcurrentDictionary<Guid, Candidate> _candidates = new();
     private readonly ConcurrentDictionary<Guid, Asset> _assets = new();
+    private readonly ConcurrentDictionary<Guid, Subscription> _subscriptions = new();
+    private readonly ConcurrentDictionary<Guid, Invoice> _invoices = new();
 
     public Tenant? FindTenantBySlug(string slug) =>
         _tenants.Values.FirstOrDefault(t => t.Slug == slug);
@@ -211,6 +213,15 @@ public sealed class InMemoryHcmStore : IHcmStore
     public Asset? FindAsset(Guid tenantId, Guid id) =>
         _assets.TryGetValue(id, out var a) && a.TenantId == tenantId ? a : null;
     public void SaveAsset(Asset item) => _assets[item.Id] = item;
+    public void UpdateTenant(Tenant tenant) => _tenants[tenant.Id] = tenant;
+    public Subscription? GetSubscription(Guid tenantId) =>
+        _subscriptions.Values.FirstOrDefault(x => x.TenantId == tenantId);
+    public void SaveSubscription(Subscription item) => _subscriptions[item.Id] = item;
+    public IReadOnlyList<Invoice> ListInvoices(Guid tenantId) =>
+        _invoices.Values.Where(i => i.TenantId == tenantId).OrderByDescending(i => i.IssuedOn).ToList();
+    public Invoice? FindInvoice(Guid tenantId, Guid id) =>
+        _invoices.TryGetValue(id, out var i) && i.TenantId == tenantId ? i : null;
+    public void SaveInvoice(Invoice item) => _invoices[item.Id] = item;
     public void AddAudit(AuditEntry entry) => _audit.Add(entry);
     public IReadOnlyList<AuditEntry> ListAudit(Guid tenantId) =>
         _audit.Where(a => a.TenantId == tenantId).OrderByDescending(a => a.At).ToList();

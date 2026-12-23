@@ -475,6 +475,35 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
         """, ("id", a.Id), ("t", a.TenantId), ("tag", a.AssetTag), ("n", a.Name),
         ("cat", a.Category), ("to", a.AssignedTo), ("st", a.Status));
 
+    public void UpdateTenant(Tenant t) => Exec(null,
+        "UPDATE tenants SET plan=@p, is_active=@a WHERE id=@id",
+        ("p", t.Plan), ("a", t.IsActive), ("id", t.Id));
+    public Subscription? GetSubscription(Guid tenantId) => Query(tenantId,
+        "SELECT * FROM subscriptions WHERE tenant_id=@t ORDER BY current_period_end DESC LIMIT 1",
+        r => new Subscription(G(r, "id"), G(r, "tenant_id"), S(r, "plan_id"),
+            r.GetInt32(r.GetOrdinal("employee_count")), S(r, "status"), DO(r, "current_period_end")),
+        ("t", tenantId)).FirstOrDefault();
+    public void SaveSubscription(Subscription x) => Exec(x.TenantId, """
+        INSERT INTO subscriptions(id,tenant_id,plan_id,employee_count,status,current_period_end)
+        VALUES(@id,@t,@plan,@n,@st,@end)
+        ON CONFLICT(id) DO UPDATE SET plan_id=@plan, employee_count=@n, status=@st, current_period_end=@end
+        """, ("id", x.Id), ("t", x.TenantId), ("plan", x.PlanId), ("n", x.EmployeeCount),
+        ("st", x.Status), ("end", x.CurrentPeriodEnd.ToDateTime(TimeOnly.MinValue)));
+    public IReadOnlyList<Invoice> ListInvoices(Guid tenantId) => Query(tenantId,
+        "SELECT * FROM invoices WHERE tenant_id=@t ORDER BY issued_on DESC",
+        r => new Invoice(G(r, "id"), G(r, "tenant_id"), S(r, "number"), S(r, "plan_id"),
+            r.GetInt32(r.GetOrdinal("employee_count")), D(r, "subtotal"), D(r, "gst"),
+            D(r, "total"), S(r, "status"), DO(r, "issued_on")), ("t", tenantId));
+    public Invoice? FindInvoice(Guid tenantId, Guid id) =>
+        ListInvoices(tenantId).FirstOrDefault(i => i.Id == id);
+    public void SaveInvoice(Invoice i) => Exec(i.TenantId, """
+        INSERT INTO invoices(id,tenant_id,number,plan_id,employee_count,subtotal,gst,total,status,issued_on)
+        VALUES(@id,@t,@num,@plan,@n,@sub,@gst,@total,@st,@on)
+        ON CONFLICT(id) DO UPDATE SET status=@st
+        """, ("id", i.Id), ("t", i.TenantId), ("num", i.Number), ("plan", i.PlanId),
+        ("n", i.EmployeeCount), ("sub", i.Subtotal), ("gst", i.Gst), ("total", i.Total),
+        ("st", i.Status), ("on", i.IssuedOn.ToDateTime(TimeOnly.MinValue)));
+
     // Audit
     public void AddAudit(AuditEntry a) => Exec(a.TenantId,
         "INSERT INTO audit_log(id,tenant_id,actor_user_id,action,entity,entity_id,at) VALUES(@id,@t,@actor,@action,@entity,@eid,@at)",

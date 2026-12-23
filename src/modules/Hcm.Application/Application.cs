@@ -85,6 +85,12 @@ public interface IHcmStore
     IReadOnlyList<Asset> ListAssets(Guid tenantId);
     Asset? FindAsset(Guid tenantId, Guid id);
     void SaveAsset(Asset item);
+    void UpdateTenant(Tenant tenant);
+    Subscription? GetSubscription(Guid tenantId);
+    void SaveSubscription(Subscription item);
+    IReadOnlyList<Invoice> ListInvoices(Guid tenantId);
+    Invoice? FindInvoice(Guid tenantId, Guid id);
+    void SaveInvoice(Invoice item);
     void AddAudit(AuditEntry entry);
     IReadOnlyList<AuditEntry> ListAudit(Guid tenantId);
 }

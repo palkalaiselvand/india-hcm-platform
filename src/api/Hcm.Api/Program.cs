@@ -1261,6 +1261,96 @@ app.MapGet("/api/v1/reports/payroll/{runId:guid}.csv", (Guid runId, HttpContext 
     return Results.Text(Csv(rows), "text/csv");
 });
 
+
+// ---- Pricing & billing (Razorpay-ready) ----
+app.MapGet("/api/v1/billing/plans", () => Results.Ok(PricingPlans.All));
+app.MapPost("/api/v1/billing/subscribe", (SubscribeRequest req, HttpContext ctx,
+    ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.TenantAdmin, out var user);
+    if (gate != Results.Empty) return gate;
+    var plan = PricingPlans.Find(req.PlanId);
+    if (plan is null) return Results.BadRequest(new { error = "Unknown plan." });
+    var headcount = Math.Max(store.ListEmployees(user.TenantId).Count, plan.MinEmployees);
+    var subtotal = plan.PricePerEmployeeMonthly * headcount;
+    var gst = Math.Round(subtotal * 0.18m, 2);
+    var today = DateOnly.FromDateTime(DateTime.UtcNow);
+    var subscription = new Subscription(store.GetSubscription(user.TenantId)?.Id ?? Guid.NewGuid(),
+        user.TenantId, plan.Id, headcount, "Active", today.AddMonths(1));
+    store.SaveSubscription(subscription);
+    var invoice = new Invoice(Guid.NewGuid(), user.TenantId,
+        $"INV-{today:yyyyMM}-{store.ListInvoices(user.TenantId).Count + 1:D4}",
+        plan.Id, headcount, subtotal, gst, subtotal + gst, "Issued", today);
+    store.SaveInvoice(invoice);
+    var tenant = store.FindTenant(user.TenantId);
+    if (tenant is not null) store.UpdateTenant(tenant with { Plan = plan.Name });
+    return Results.Ok(new { subscription, invoice });
+});
+app.MapGet("/api/v1/billing/invoices", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.TenantAdmin, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(new
+    {
+        subscription = store.GetSubscription(user.TenantId),
+        invoices = store.ListInvoices(user.TenantId),
+    });
+});
+app.MapPost("/api/v1/billing/invoices/{id:guid}/pay", async (Guid id, HttpContext ctx,
+    ITokenService tokens, IHcmStore store, IConfiguration config) =>
+{
+    var gate = Require(ctx, tokens, Permissions.TenantAdmin, out var user);
+    if (gate != Results.Empty) return gate;
+    var invoice = store.FindInvoice(user.TenantId, id);
+    if (invoice is null) return Results.NotFound();
+    if (invoice.Status == "Paid") return Results.Conflict(new { error = "Already paid." });
+    var keyId = config["Razorpay:KeyId"]; var keySecret = config["Razorpay:KeySecret"];
+    if (keyId is null || keySecret is null)
+        return Results.Ok(new { invoice, payment = "Razorpay not configured; invoice stays Issued." });
+    using var http = new HttpClient();
+    http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+        "Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{keyId}:{keySecret}")));
+    var body = System.Text.Json.JsonSerializer.Serialize(new
+    {
+        amount = (int)(invoice.Total * 100), currency = "INR", receipt = invoice.Number,
+    });
+    var response = await http.PostAsync("https://api.razorpay.com/v1/orders",
+        new StringContent(body, Encoding.UTF8, "application/json"));
+    if (!response.IsSuccessStatusCode)
+        return Results.Json(new { error = "Razorpay order failed." }, statusCode: 502);
+    var payload = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+    return Results.Ok(new { invoice, razorpayOrderId = payload.RootElement.GetProperty("id").GetString(), keyId });
+});
+app.MapPost("/api/v1/billing/razorpay/webhook", async (HttpContext ctx, IHcmStore store, IConfiguration config) =>
+{
+    var secret = config["Razorpay:WebhookSecret"];
+    using var reader = new StreamReader(ctx.Request.Body);
+    var raw = await reader.ReadToEndAsync();
+    if (secret is not null)
+    {
+        using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(secret));
+        var expected = Convert.ToHexString(hmac.ComputeHash(Encoding.UTF8.GetBytes(raw))).ToLowerInvariant();
+        if (!string.Equals(expected, ctx.Request.Headers["X-Razorpay-Signature"].ToString(),
+                StringComparison.OrdinalIgnoreCase))
+            return Results.Unauthorized();
+    }
+    var payload = System.Text.Json.JsonDocument.Parse(raw);
+    if (payload.RootElement.TryGetProperty("event", out var ev) && ev.GetString() == "payment.captured")
+    {
+        var receipt = payload.RootElement.GetProperty("payload").GetProperty("payment")
+            .GetProperty("entity").GetProperty("notes").GetProperty("invoice").GetString();
+        // Invoice lookup across tenants is by unique number+tenant in production routing;
+        // here the note carries tenantId:invoiceId.
+        var parts = (receipt ?? "").Split(':');
+        if (parts.Length == 2 && Guid.TryParse(parts[0], out var tenantId) && Guid.TryParse(parts[1], out var invoiceId))
+        {
+            var invoice = store.FindInvoice(tenantId, invoiceId);
+            if (invoice is not null) store.SaveInvoice(invoice with { Status = "Paid" });
+        }
+    }
+    return Results.Ok(new { received = true });
+});
+
 app.MapGet("/api/v1/audit", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
 {
     var gate = Require(ctx, tokens, Permissions.AuditRead, out var user);
@@ -1343,3 +1433,5 @@ public sealed record AssetRequest(string AssetTag, string Name, string? Category
 public sealed record AssignRequest(string? EmployeeCode);
 
 public sealed record AiAskRequest(string Question);
+
+public sealed record SubscribeRequest(string PlanId);

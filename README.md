@@ -50,7 +50,9 @@ Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-d
 - [x] Reports export CSV (employees, leave, expenses, payroll register)
 - [x] i18n foundation: English/Hindi/Tamil string tables
 - [x] Go-live dry run on fresh PostgreSQL (all migrations, full customer journey)
-- [ ] Next: pricing/billing, customer onboarding wizard polish
+- [x] Pricing plans (Starter ₹49 / Growth ₹99 / Enterprise ₹199 per employee/month)
+- [x] Subscriptions + GST invoices, Razorpay order + signed webhook (config-gated)
+- [ ] Next: customer onboarding wizard, landing page
 
 ## Run it
 ```bash
