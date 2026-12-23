@@ -3,7 +3,7 @@ using Hcm.Domain;
 
 namespace Hcm.Application;
 
-public sealed record ImportRowResult(int Row, string EmployeeCode, string Status, IReadOnlyList<string> Errors);
+public sealed record ImportRowResult(int Row, string EmployeeCode, string Status, IReadOnlyList<string> Errors, string FullName = "");
 public sealed record ImportResult(bool DryRun, int TotalRows, int ValidRows, int CreatedRows,
     IReadOnlyList<ImportRowResult> Rows);
 
@@ -12,7 +12,7 @@ public sealed record ImportResult(bool DryRun, int TotalRows, int ValidRows, int
 /// commit only valid rows. Dry-run never writes. Tenant comes from the
 /// authenticated token — a CSV can never import into another tenant.
 /// </summary>
-public sealed class EmployeeImportService(IHcmStore store)
+public sealed class EmployeeImportService(IPeopleStore store)
 {
     public const string TemplateHeader =
         "employee_code,full_name,email,department,designation,joining_date,phone,location,manager_code,employment_type,grade";
@@ -20,19 +20,19 @@ public sealed class EmployeeImportService(IHcmStore store)
         "EMP-001,Asha Raman,asha@company.in,Engineering,Senior Engineer,2024-04-01,9876543210,Bengaluru,,FullTime,L3\n" +
         "EMP-002,Vikram Reddy,vikram@company.in,Engineering,Engineering Manager,2023-06-15,9876543211,Bengaluru,,FullTime,L5\n";
 
-    public ImportResult Import(Guid tenantId, string csv, bool dryRun)
+    public async Task<ImportResult> Import(Guid tenantId, string csv, bool dryRun)
     {
         var lines = ParseCsv(csv);
         if (lines.Count == 0)
             return new ImportResult(dryRun, 0, 0, 0,
-                [new ImportRowResult(0, "", "error", ["CSV is empty. Download the template and try again."])]);
+                [new ImportRowResult(0, "", "error", ["This file is empty. Download the template and try again."])]);
 
         var header = lines[0].Select(h => h.Trim().ToLowerInvariant()).ToList();
         string[] required = ["employee_code", "full_name", "email", "department", "designation", "joining_date"];
         var missing = required.Where(r => !header.Contains(r)).ToList();
         if (missing.Count > 0)
             return new ImportResult(dryRun, 0, 0, 0,
-                [new ImportRowResult(1, "", "error", [$"Missing columns: {string.Join(", ", missing)}"])]);
+                [new ImportRowResult(1, "", "error", [$"These columns are missing: {string.Join(", ", missing)}"])]);
 
         string Cell(List<string> row, string name)
         {
@@ -43,6 +43,11 @@ public sealed class EmployeeImportService(IHcmStore store)
         var dataRows = lines.Skip(1).Where(r => r.Any(c => !string.IsNullOrWhiteSpace(c))).ToList();
         var codesInFile = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in dataRows) codesInFile.Add(Cell(r, "employee_code"));
+
+        // One read up front instead of up to three queries for every row.
+        var existing = await store.ListEmployees(tenantId);
+        var existingCodes = existing.Select(e => e.EmployeeCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var takenEmails = existing.Select(e => e.Email).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var results = new List<ImportRowResult>();
         var toCreate = new List<Employee>();
@@ -59,21 +64,22 @@ public sealed class EmployeeImportService(IHcmStore store)
             var designation = Cell(row, "designation");
             var manager = Cell(row, "manager_code");
 
-            if (code == "") errors.Add("employee_code is required");
-            else if (!seen.Add(code)) errors.Add($"duplicate employee_code '{code}' in file");
-            else if (store.EmployeeCodeExists(tenantId, code)) errors.Add($"employee_code '{code}' already exists");
-            if (name == "") errors.Add("full_name is required");
-            if (!email.Contains('@') || !email.Contains('.')) errors.Add("valid email is required");
-            else if (store.EmployeeEmailExists(tenantId, email)) errors.Add($"email '{email}' already exists");
-            if (dept == "") errors.Add("department is required");
-            if (designation == "") errors.Add("designation is required");
+            if (code == "") errors.Add("Employee code is missing");
+            else if (!seen.Add(code)) errors.Add($"{code} appears twice in this file");
+            else if (existingCodes.Contains(code)) errors.Add($"{code} already belongs to {existing.First(e => e.EmployeeCode.Equals(code, StringComparison.OrdinalIgnoreCase)).FullName}");
+            if (name == "") errors.Add("Name is missing");
+            if (email == "") errors.Add("Email address is missing");
+            else if (!Checks.IsEmail(email)) errors.Add($"Email isn’t a real address: {email}");
+            else if (!takenEmails.Add(email)) errors.Add($"{email} is already used");
+            if (dept == "") errors.Add("Department is missing");
+            if (designation == "") errors.Add("Job title is missing");
             if (!TryParseDate(Cell(row, "joining_date"), out var joining))
-                errors.Add("joining_date must be yyyy-MM-dd");
+                errors.Add($"Joining date isn’t a real date: {Cell(row, "joining_date")}");
             if (manager != "" && manager.Equals(code, StringComparison.OrdinalIgnoreCase))
-                errors.Add("employee cannot be their own manager");
+                errors.Add("Someone can’t be their own manager");
             else if (manager != "" && !codesInFile.Contains(manager)
-                     && store.FindEmployeeByCode(tenantId, manager) is null)
-                errors.Add($"manager_code '{manager}' not found");
+                     && !existingCodes.Contains(manager))
+                errors.Add($"Manager {manager} isn’t in this file or your workspace");
 
             if (errors.Count == 0)
             {
@@ -82,23 +88,18 @@ public sealed class EmployeeImportService(IHcmStore store)
                     ManagerEmployeeCode: manager == "" ? null : manager,
                     EmploymentType: Cell(row, "employment_type") is { Length: > 0 } t ? t : "FullTime",
                     Grade: Cell(row, "grade")));
-                results.Add(new ImportRowResult(idx + 2, code, dryRun ? "valid" : "created", []));
+                results.Add(new ImportRowResult(idx + 2, code, dryRun ? "valid" : "created", [], name));
             }
-            else results.Add(new ImportRowResult(idx + 2, code, "error", errors));
+            else results.Add(new ImportRowResult(idx + 2, code, "error", errors, name));
         }
 
-        var created = 0;
-        if (!dryRun)
+        if (!dryRun && toCreate.Count > 0)
         {
-            foreach (var e in toCreate)
-            {
-                store.AddEmployee(e);
-                store.EnsureDepartment(tenantId, e.Department);
-                if (e.Location != "") store.EnsureLocation(tenantId, e.Location);
-                created++;
-            }
+            await store.AddEmployees(tenantId, toCreate);
+            foreach (var d in toCreate.Select(e => e.Department).Distinct(StringComparer.OrdinalIgnoreCase)) await store.EnsureDepartment(tenantId, d);
+            foreach (var l in toCreate.Select(e => e.Location).Where(l => l != "").Distinct(StringComparer.OrdinalIgnoreCase)) await store.EnsureLocation(tenantId, l);
         }
-        return new ImportResult(dryRun, dataRows.Count, toCreate.Count, created, results);
+        return new ImportResult(dryRun, dataRows.Count, toCreate.Count, dryRun ? 0 : toCreate.Count, results);
     }
 
     private static bool TryParseDate(string value, out DateOnly date) =>

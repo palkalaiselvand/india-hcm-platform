@@ -1,131 +1,153 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Text.Json;
-using Microsoft.AspNetCore.Mvc.Testing;
+using Hcm.Application;
 
 namespace Hcm.Tests;
 
-/// <summary>
-/// Phase 0 exit criteria: tenant isolation + auth, proven over HTTP.
-/// Every new resource type must add its cross-tenant case here.
-/// </summary>
+/// <summary>Signing in, sessions, two-step sign-in and resets, over HTTP. Cross-tenant cases are in AccessTests.</summary>
 [Trait("Category", "Integration")]
-public class TenancyAndAuthTests : IClassFixture<WebApplicationFactory<Program>>
+public class TenancyAndAuthTests(HcmFactory f) : IntegrationBase(f)
 {
-    private readonly HttpClient _client;
-    public TenancyAndAuthTests(WebApplicationFactory<Program> factory) => _client = factory.CreateClient();
-
-    private async Task<(string Token, string Slug)> Signup(string company, string email)
-    {
-        var res = await _client.PostAsJsonAsync("/api/v1/tenants/signup",
-            new { companyName = company, adminName = "Admin", email, password = "Password@123" });
-        res.EnsureSuccessStatusCode();
-        var json = await res.Content.ReadFromJsonAsync<JsonElement>();
-        return (json.GetProperty("token").GetString()!,
-                json.GetProperty("tenant").GetProperty("slug").GetString()!);
-    }
-
-    private HttpRequestMessage Authed(HttpMethod method, string url, string token, object? body = null)
-    {
-        var req = new HttpRequestMessage(method, url);
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        if (body is not null) req.Content = JsonContent.Create(body);
-        return req;
-    }
+    private Task<HttpResponseMessage> Login(string password = Password, string? mfaCode = null, string? deviceToken = null, bool trustDevice = false, string? slug = null) =>
+        Client.PostAsJsonAsync("/api/v1/auth/login", new { tenantSlug = slug ?? Slug, email = "admin@test.example", password, mfaCode, deviceToken, trustDevice });
+    private static string CodeFor(string secret, int step = 0) => Totp.Code(secret, DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 30 + step);
 
     [Fact]
-    public async Task Health_IsOk()
+    public async Task Health_And_Ready_And_SecurityHeaders()
     {
-        var res = await _client.GetAsync("/health");
+        var res = await Client.GetAsync("/health");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal("nosniff", res.Headers.GetValues("X-Content-Type-Options").Single());
+        Assert.Equal("DENY", res.Headers.GetValues("X-Frame-Options").Single());
+        Assert.Contains("no-store", res.Headers.CacheControl!.ToString());
+        Assert.Equal(HttpStatusCode.OK, (await Client.GetAsync("/health/ready")).StatusCode);
     }
 
     [Fact]
-    public async Task Signup_CreatesTenant_AndTokenCarriesTenant()
+    public async Task Signup_ChecksEveryField_AndRefusesATakenName()
     {
-        var (token, slug) = await Signup($"Acme {Guid.NewGuid():N}", "admin@acme.example");
-        var me = await _client.SendAsync(Authed(HttpMethod.Get, "/api/v1/me", token));
-        me.EnsureSuccessStatusCode();
-        var json = await me.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(slug, json.GetProperty("tenantSlug").GetString());
-        Assert.Contains("tenant.admin",
-            json.GetProperty("permissions").EnumerateArray().Select(p => p.GetString()));
+        var bad = await Client.PostAsJsonAsync("/api/v1/tenants/signup", new { companyName = "", adminName = "A", email = "bad", password = "short" });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        var fields = (await bad.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("fields");
+        Assert.True(fields.TryGetProperty("companyName", out _) && fields.TryGetProperty("email", out _) && fields.TryGetProperty("password", out _));
+        await AdminToken();
+        var taken = await Client.PostAsJsonAsync("/api/v1/tenants/signup", new { companyName = Slug.Replace('-', ' '), adminName = "A", email = "x@test.example", password = Password });
+        Assert.Equal(HttpStatusCode.Conflict, taken.StatusCode);
+        var me = await Get("/api/v1/me");
+        Assert.Equal(Slug, me.GetProperty("tenantSlug").GetString());
+        Assert.Contains("tenant.admin", me.GetProperty("permissions").EnumerateArray().Select(p => p.GetString()));
     }
 
     [Fact]
-    public async Task CrossTenant_EmployeeRead_Returns404_AndListIsIsolated()
+    public async Task Signup_KeepsTheChosenPlanAsATrial_WithoutAnInvoice()
     {
-        var (tokenA, _) = await Signup($"Alpha {Guid.NewGuid():N}", "admin@alpha.example");
-        var (tokenB, _) = await Signup($"Beta {Guid.NewGuid():N}", "admin@beta.example");
-
-        var created = await _client.SendAsync(Authed(HttpMethod.Post, "/api/v1/employees", tokenA,
-            new { employeeCode = "A-001", fullName = "Alpha Emp", email = "emp@alpha.example", department = "Eng", designation = "Dev" }));
-        created.EnsureSuccessStatusCode();
-        var emp = await created.Content.ReadFromJsonAsync<JsonElement>();
-        var empId = emp.GetProperty("id").GetString();
-
-        // Tenant B must not see Tenant A's employee by id…
-        var cross = await _client.SendAsync(Authed(HttpMethod.Get, $"/api/v1/employees/{empId}", tokenB));
-        Assert.Equal(HttpStatusCode.NotFound, cross.StatusCode);
-
-        // …nor in its list.
-        var listB = await _client.SendAsync(Authed(HttpMethod.Get, "/api/v1/employees", tokenB));
-        var employeesB = await listB.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(0, employeesB.GetProperty("total").GetInt32());
-
-        // Same employee code in another tenant is allowed (unique per tenant, not global).
-        var sameCode = await _client.SendAsync(Authed(HttpMethod.Post, "/api/v1/employees", tokenB,
-            new { employeeCode = "A-001", fullName = "Beta Emp", email = "emp@beta.example", department = "Ops", designation = "Exec" }));
-        Assert.Equal(HttpStatusCode.Created, sameCode.StatusCode);
+        object Body(string? plan) => new { companyName = $"Plan {Guid.NewGuid():N}", adminName = "A", email = "a@test.example", password = Password, planId = plan };
+        Assert.Equal(HttpStatusCode.BadRequest, (await Client.PostAsJsonAsync("/api/v1/tenants/signup", Body("gold"))).StatusCode);
+        var signed = await Json(await Client.PostAsJsonAsync("/api/v1/tenants/signup", Body("growth")));
+        var billing = await Get("/api/v1/billing/invoices", signed.GetProperty("token").GetString());
+        Assert.Equal(("growth", "Trial"), (billing.GetProperty("subscription").GetProperty("planId").GetString(), billing.GetProperty("subscription").GetProperty("status").GetString()));
+        Assert.Equal(0, billing.GetProperty("invoices").GetArrayLength());
     }
 
     [Fact]
-    public async Task Login_IsScopedToTenant()
+    public async Task Login_IsScopedToTheWorkspace()
     {
-        var (_, slugA) = await Signup($"Gamma {Guid.NewGuid():N}", "same@person.example");
-        var (_, slugB) = await Signup($"Delta {Guid.NewGuid():N}", "other@person.example");
-
-        var ok = await _client.PostAsJsonAsync("/api/v1/auth/login",
-            new { tenantSlug = slugA, email = "same@person.example", password = "Password@123" });
-        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
-
-        // Correct email+password, wrong workspace → rejected.
-        var wrongTenant = await _client.PostAsJsonAsync("/api/v1/auth/login",
-            new { tenantSlug = slugB, email = "same@person.example", password = "Password@123" });
-        Assert.Equal(HttpStatusCode.Unauthorized, wrongTenant.StatusCode);
-
-        var wrongPassword = await _client.PostAsJsonAsync("/api/v1/auth/login",
-            new { tenantSlug = slugA, email = "same@person.example", password = "Wrong@12345" });
-        Assert.Equal(HttpStatusCode.Unauthorized, wrongPassword.StatusCode);
+        await AdminToken();
+        var (_, other) = await Signup(email: "other@test.example");
+        Assert.Equal(HttpStatusCode.OK, (await Login()).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Login(slug: other)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Login("Wrong-Horse-99")).StatusCode);
+        var token = await AdminToken();
+        await Fails(HttpStatusCode.Unauthorized, HttpMethod.Get, "/api/v1/employees", token: token[..^4] + "xxxx");
     }
 
     [Fact]
-    public async Task Unauthenticated_AndTamperedToken_AreRejected()
+    public async Task Refresh_ReplacesTheToken_AndLogoutEndsTheSession()
     {
-        Assert.Equal(HttpStatusCode.Unauthorized,
-            (await _client.GetAsync("/api/v1/employees")).StatusCode);
+        await AdminToken();
+        async Task<HttpResponseMessage> Refresh(string t) => await Client.PostAsJsonAsync("/api/v1/auth/refresh", new { refreshToken = t });
+        var first = (await Json(await Login())).GetProperty("refreshToken").GetString()!;
+        var second = (await Json(await Refresh(first))).GetProperty("refreshToken").GetString()!;
+        Assert.NotEqual(first, second);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Refresh(first)).StatusCode);
+        await Client.PostAsJsonAsync("/api/v1/auth/logout", new { refreshToken = second });
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Refresh(second)).StatusCode);
 
-        var (token, _) = await Signup($"Echo {Guid.NewGuid():N}", "admin@echo.example");
-        var tampered = token[..^2] + "xx";
-        var res = await _client.SendAsync(Authed(HttpMethod.Get, "/api/v1/employees", tampered));
-        Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+        // Signing out everywhere else keeps this device and ends the others.
+        var here = (await Json(await Login())).GetProperty("refreshToken").GetString()!;
+        var there = (await Json(await Login())).GetProperty("refreshToken").GetString()!;
+        var sessions = await Post("/api/v1/me/sessions/list", new { refreshToken = here });
+        Assert.Single(sessions.EnumerateArray(), s => s.GetProperty("current").GetBoolean());
+        await Post("/api/v1/me/sessions/revoke-others", new { refreshToken = here });
+        Assert.Equal((HttpStatusCode.OK, HttpStatusCode.Unauthorized), ((await Refresh(here)).StatusCode, (await Refresh(there)).StatusCode));
     }
 
     [Fact]
-    public async Task DemoSeed_TenantsAreIsolated()
+    public async Task Mfa_EnrolSignInBackupCodesTrustedDevice_AndNeverTurnsItselfOff()
     {
-        var login = await _client.PostAsJsonAsync("/api/v1/auth/login",
-            new { tenantSlug = "technova-solutions", email = "admin@technova.example", password = "Demo@12345" });
-        login.EnsureSuccessStatusCode();
-        var json = await login.Content.ReadFromJsonAsync<JsonElement>();
-        var token = json.GetProperty("token").GetString()!;
+        await AdminToken();
+        var secret = (await Post("/api/v1/me/mfa/enroll")).GetProperty("secret").GetString()!;
+        Assert.Equal(HttpStatusCode.OK, (await Login()).StatusCode); // nothing changes until a code is confirmed
+        await Fails(HttpStatusCode.BadRequest, HttpMethod.Post, "/api/v1/me/mfa/verify", new { code = "12345" });
+        var enabled = await Post("/api/v1/me/mfa/verify", new { code = CodeFor(secret) });
+        var backup = enabled.GetProperty("backupCodes").EnumerateArray().Select(c => c.GetString()!).ToList();
+        Assert.Equal(8, backup.Count);
 
-        var list = await _client.SendAsync(Authed(HttpMethod.Get, "/api/v1/employees", token));
-        var page = await list.Content.ReadFromJsonAsync<JsonElement>();
-        var employees = page.GetProperty("items");
-        Assert.Equal(3, page.GetProperty("total").GetInt32());
-        Assert.All(employees.EnumerateArray(),
-            e => Assert.StartsWith("TN-", e.GetProperty("employeeCode").GetString()));
+        var asked = await Login();
+        Assert.Equal(HttpStatusCode.Unauthorized, asked.StatusCode);
+        Assert.True((await asked.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>()).GetProperty("mfaRequired").GetBoolean());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Login(mfaCode: CodeFor(secret))).StatusCode); // that code was used to enrol
+        Assert.Equal(HttpStatusCode.OK, (await Login(mfaCode: CodeFor(secret, 1))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Login(mfaCode: backup[0])).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Login(mfaCode: backup[0])).StatusCode);        // each works once
+        var device = (await Json(await Login(mfaCode: backup[1], trustDevice: true))).GetProperty("deviceToken").GetString();
+        Assert.Equal(HttpStatusCode.OK, (await Login(deviceToken: device)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Login("Wrong-Horse-99", deviceToken: device)).StatusCode);
+
+        // Enrolling again used to switch two-step sign-in off.
+        await Fails(HttpStatusCode.Conflict, HttpMethod.Post, "/api/v1/me/mfa/enroll");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Login()).StatusCode);
+        await Fails(HttpStatusCode.BadRequest, HttpMethod.Post, "/api/v1/me/mfa/disable", new { password = "wrong", code = backup[2] });
+        await Post("/api/v1/me/mfa/disable", new { password = Password, code = backup[2] });
+        Assert.Equal(HttpStatusCode.OK, (await Login()).StatusCode);
+    }
+
+    [Fact]
+    public async Task Mfa_RequiredForAdmins_AllowsOnlySettingItUp()
+    {
+        await Put("/api/v1/settings", new { mfaForAdmins = true });
+        Assert.True((await Get("/api/v1/me")).GetProperty("mfaSetupRequired").GetBoolean());
+        await Fails(HttpStatusCode.Forbidden, HttpMethod.Get, "/api/v1/employees");
+        var secret = (await Post("/api/v1/me/mfa/enroll")).GetProperty("secret").GetString()!;
+        await Post("/api/v1/me/mfa/verify", new { code = CodeFor(secret) });
+        await Get("/api/v1/employees");
+    }
+
+    [Fact]
+    public async Task ResetLink_ReplacesThePasswordOnce_AndEndsOldSessions()
+    {
+        await AdminToken();
+        var session = (await Json(await Login())).GetProperty("refreshToken").GetString();
+        var user = (await Get("/api/v1/users"))[0].GetProperty("id").GetString();
+        var url = (await Post($"/api/v1/users/{user}/link")).GetProperty("link").GetProperty("url").GetString()!;
+        Assert.Contains("/reset#token=", url);
+        var token = url.Split("#token=")[1];
+        await Json(await Client.PostAsJsonAsync("/api/v1/auth/reset", new { token, password = "New-Horse-2027" }));
+        Assert.Equal(HttpStatusCode.NotFound, (await Client.PostAsJsonAsync("/api/v1/auth/reset", new { token, password = "New-Horse-2028" })).StatusCode);
+        Assert.Equal((HttpStatusCode.Unauthorized, HttpStatusCode.OK), ((await Login()).StatusCode, (await Login("New-Horse-2027")).StatusCode));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Client.PostAsJsonAsync("/api/v1/auth/refresh", new { refreshToken = session })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotImplemented, (await Client.PostAsJsonAsync("/api/v1/auth/forgot", new { tenantSlug = Slug, email = "admin@test.example" })).StatusCode); // no SMTP here
+        await Fails(HttpStatusCode.BadRequest, HttpMethod.Post, "/api/v1/me/password", new { currentPassword = "wrong", password = Password });
+        await Post("/api/v1/me/password", new { currentPassword = "New-Horse-2027", password = Password });
+        Assert.Equal(HttpStatusCode.OK, (await Login()).StatusCode);
+    }
+
+    [Fact]
+    public async Task Sso_Unconfigured_Returns501()
+    {
+        await AdminToken();
+        Assert.Equal(HttpStatusCode.NotImplemented, (await Client.GetAsync($"/api/v1/auth/sso/{Slug}/login")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotImplemented, (await Client.GetAsync("/api/v1/auth/sso/callback?code=x&state=y")).StatusCode);
+        Assert.False((await Json(await Client.GetAsync("/api/v1/auth/options"))).GetProperty("ssoEnabled").GetBoolean());
     }
 }
