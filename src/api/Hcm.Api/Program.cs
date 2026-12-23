@@ -68,9 +68,13 @@ app.MapPost("/api/v1/auth/login", (LoginRequest req, AuthService auth, ITokenSer
 {
     var result = auth.Login(req.TenantSlug, req.Email, req.Password);
     // Same generic error for unknown tenant / user / password: no account enumeration.
-    return result is null
-        ? Results.Json(new { error = "Invalid workspace, email or password." }, statusCode: 401)
-        : Results.Ok(AuthResponse(result.Value.Tenant, result.Value.User, tokens));
+    if (result is null)
+        return Results.Json(new { error = "Invalid workspace, email or password." }, statusCode: 401);
+    var loggedIn = result.Value.User;
+    if (loggedIn.MfaEnabled && (req.MfaCode is null || loggedIn.TotpSecret is null
+        || !Totp.Verify(loggedIn.TotpSecret, req.MfaCode)))
+        return Results.Json(new { error = "MFA code required.", mfaRequired = true }, statusCode: 401);
+    return Results.Ok(AuthResponse(result.Value.Tenant, loggedIn, tokens));
 });
 
 app.MapGet("/api/v1/me", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
@@ -391,6 +395,12 @@ app.MapPost("/api/v1/leave/{id:guid}/decision", (Guid id, DecisionRequest req, H
     if (item.Status != "Pending") return Results.Conflict(new { error = $"Already {item.Status}." });
     var updated = item with { Status = req.Decision };
     store.SaveLeave(updated);
+    var leaveEmp = store.FindEmployeeByCode(user.TenantId, item.EmployeeCode);
+    if (leaveEmp is not null)
+        store.AddNotification(new Notification(Guid.NewGuid(), user.TenantId, leaveEmp.Email,
+            $"Leave {req.Decision.ToLowerInvariant()}",
+            $"Your {item.LeaveType} leave {item.From:dd-MMM-yyyy} to {item.To:dd-MMM-yyyy} was {req.Decision.ToLowerInvariant()}.",
+            "email", "Queued", DateTimeOffset.UtcNow));
     store.AddAudit(new AuditEntry(Guid.NewGuid(), user.TenantId, user.UserId,
         $"leave.{req.Decision.ToLowerInvariant()}", "LeaveRequest", id.ToString(), DateTimeOffset.UtcNow));
     return Results.Ok(updated);
@@ -491,6 +501,15 @@ app.MapPost("/api/v1/payroll/runs/{id:guid}/approve", (Guid id, HttpContext ctx,
     if (run.Status != "Preview") return Results.Conflict(new { error = $"Run is already {run.Status}; approved payroll is immutable." });
     var approved = run with { Status = "Approved" };
     store.SavePayrollRun(approved);
+    foreach (var slip in store.ListPayslips(user.TenantId, id))
+    {
+        var emp = store.FindEmployeeByCode(user.TenantId, slip.EmployeeCode);
+        if (emp is not null)
+            store.AddNotification(new Notification(Guid.NewGuid(), user.TenantId, emp.Email,
+                $"Payslip ready — {slip.Month}",
+                $"Your {slip.Month} payslip is ready. Net pay ₹{slip.Net:N0}.",
+                "email", "Queued", DateTimeOffset.UtcNow));
+    }
     store.AddAudit(new AuditEntry(Guid.NewGuid(), user.TenantId, user.UserId,
         "payroll.approved", "PayrollRun", id.ToString(), DateTimeOffset.UtcNow));
     return Results.Ok(approved);
@@ -610,6 +629,56 @@ app.MapGet("/api/v1/public/employees", (HttpContext ctx, IHcmStore store) =>
         .Select(e => new { e.EmployeeCode, e.FullName, e.Department, e.Designation, e.Status }));
 });
 
+
+// ---- ESS (employee self-service): only own data, via linked employee code ----
+static User? DbUser(HttpContext ctx, ITokenService tokens, IHcmStore store)
+{
+    var auth = CurrentUser(ctx, tokens);
+    return auth is null ? null : store.FindUser(auth.TenantId, auth.Email);
+}
+app.MapGet("/api/v1/me/profile", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var me = DbUser(ctx, tokens, store);
+    if (me is null) return Results.Unauthorized();
+    var emp = me.EmployeeCode is null ? null : store.FindEmployeeByCode(me.TenantId, me.EmployeeCode);
+    return Results.Ok(new { me.FullName, me.Email, me.Roles, me.EmployeeCode, me.MfaEnabled, employee = emp });
+});
+app.MapGet("/api/v1/me/payslips", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var me = DbUser(ctx, tokens, store);
+    if (me is null) return Results.Unauthorized();
+    if (me.EmployeeCode is null) return Results.Ok(Array.Empty<Payslip>());
+    return Results.Ok(store.ListPayslipsForEmployee(me.TenantId, me.EmployeeCode));
+});
+app.MapGet("/api/v1/me/notifications", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var me = DbUser(ctx, tokens, store);
+    if (me is null) return Results.Unauthorized();
+    return Results.Ok(store.ListNotifications(me.TenantId, me.Email));
+});
+
+// ---- MFA (TOTP) ----
+app.MapPost("/api/v1/me/mfa/enroll", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var me = DbUser(ctx, tokens, store);
+    if (me is null) return Results.Unauthorized();
+    var secret = Totp.NewSecret();
+    store.UpdateUser(me with { TotpSecret = secret, MfaEnabled = false });
+    return Results.Ok(new { secret,
+        otpauth = $"otpauth://totp/IndiaHCM:{me.Email}?secret={secret}&issuer=IndiaHCM" });
+});
+app.MapPost("/api/v1/me/mfa/verify", (MfaVerifyRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var me = DbUser(ctx, tokens, store);
+    if (me is null) return Results.Unauthorized();
+    if (me.TotpSecret is null || !Totp.Verify(me.TotpSecret, req.Code))
+        return Results.BadRequest(new { error = "Invalid code." });
+    store.UpdateUser(me with { MfaEnabled = true });
+    store.AddAudit(new AuditEntry(Guid.NewGuid(), me.TenantId, me.Id,
+        "mfa.enabled", "User", me.Id.ToString(), DateTimeOffset.UtcNow));
+    return Results.Ok(new { mfaEnabled = true });
+});
+
 app.MapGet("/api/v1/audit", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
 {
     var gate = Require(ctx, tokens, Permissions.AuditRead, out var user);
@@ -635,7 +704,7 @@ static object EmployeeResponse(Employee e) => new
 app.Run();
 
 public sealed record SignupRequest(string CompanyName, string AdminName, string Email, string Password);
-public sealed record LoginRequest(string TenantSlug, string Email, string Password);
+public sealed record LoginRequest(string TenantSlug, string Email, string Password, string? MfaCode = null);
 public sealed record CreateEmployeeRequest(string EmployeeCode, string FullName, string Email,
     string? Department, string? Designation, DateOnly? JoiningDate,
     string? Phone = null, string? Location = null, string? ManagerEmployeeCode = null, string? Grade = null);
@@ -659,3 +728,5 @@ public sealed record PayrollRunRequest(string? Month);
 
 public sealed record ApiKeyRequest(string? Name, string[]? Scopes);
 public sealed record WebhookRequest(string Url, string[]? Events);
+
+public sealed record MfaVerifyRequest(string Code);

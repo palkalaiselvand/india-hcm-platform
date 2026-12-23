@@ -7,7 +7,11 @@ public sealed record Tenant(Guid Id, string Name, string Slug, string Plan, Date
 
 public sealed record User(
     Guid Id, Guid TenantId, string FullName, string Email, string PasswordHash,
-    IReadOnlyList<string> Roles, DateTimeOffset CreatedAt) : ITenantOwned;
+    IReadOnlyList<string> Roles, DateTimeOffset CreatedAt,
+    string? EmployeeCode = null, string? TotpSecret = null, bool MfaEnabled = false) : ITenantOwned;
+
+public sealed record Notification(Guid Id, Guid TenantId, string RecipientEmail, string Subject,
+    string Body, string Channel, string Status, DateTimeOffset CreatedAt) : ITenantOwned;
 
 public sealed record Employee(
     Guid Id, Guid TenantId, string EmployeeCode, string FullName, string Email,

@@ -51,6 +51,10 @@ public interface IHcmStore
     void SaveApiKey(ApiKeyRecord item);
     IReadOnlyList<WebhookSubscription> ListWebhooks(Guid tenantId);
     void SaveWebhook(WebhookSubscription item);
+    void UpdateUser(User user);
+    IReadOnlyList<Payslip> ListPayslipsForEmployee(Guid tenantId, string employeeCode);
+    void AddNotification(Notification item);
+    IReadOnlyList<Notification> ListNotifications(Guid tenantId, string? recipientEmail = null);
     void AddAudit(AuditEntry entry);
     IReadOnlyList<AuditEntry> ListAudit(Guid tenantId);
 }

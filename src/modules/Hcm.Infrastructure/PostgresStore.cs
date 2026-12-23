@@ -77,7 +77,13 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
         ("id", t.Id), ("n", t.Name), ("s", t.Slug), ("p", t.Plan), ("a", t.IsActive), ("c", t.CreatedAt));
 
     private static User MapUser(NpgsqlDataReader r) => new(G(r, "id"), G(r, "tenant_id"),
-        S(r, "full_name"), S(r, "email"), S(r, "password_hash"), Arr(r, "roles"), DTO(r, "created_at"));
+        S(r, "full_name"), S(r, "email"), S(r, "password_hash"), Arr(r, "roles"), DTO(r, "created_at"),
+        Has(r, "employee_code") ? SN(r, "employee_code") : null,
+        Has(r, "totp_secret") ? SN(r, "totp_secret") : null,
+        Has(r, "mfa_enabled") && !r.IsDBNull(r.GetOrdinal("mfa_enabled"))
+            && r.GetBoolean(r.GetOrdinal("mfa_enabled")));
+    private static bool Has(NpgsqlDataReader r, string col)
+    { for (var i = 0; i < r.FieldCount; i++) if (r.GetName(i) == col) return true; return false; }
     public User? FindUser(Guid tenantId, string email) => Query(tenantId,
         "SELECT * FROM users WHERE tenant_id=@t AND email=@e", MapUser,
         ("t", tenantId), ("e", email)).FirstOrDefault();
@@ -85,9 +91,10 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
     {
         using var conn = Open(u.TenantId);
         using var cmd = Cmd(conn,
-            "INSERT INTO users(id,tenant_id,full_name,email,password_hash,roles,created_at) VALUES(@id,@t,@n,@e,@h,@r,@c)",
+            "INSERT INTO users(id,tenant_id,full_name,email,password_hash,roles,created_at,employee_code,totp_secret,mfa_enabled) VALUES(@id,@t,@n,@e,@h,@r,@c,@ec,@ts,@mfa)",
             ("id", u.Id), ("t", u.TenantId), ("n", u.FullName), ("e", u.Email),
-            ("h", u.PasswordHash), ("c", u.CreatedAt));
+            ("h", u.PasswordHash), ("c", u.CreatedAt), ("ec", u.EmployeeCode),
+            ("ts", u.TotpSecret), ("mfa", u.MfaEnabled));
         cmd.Parameters.Add(new NpgsqlParameter("r", NpgsqlDbType.Array | NpgsqlDbType.Text)
             { Value = u.Roles.ToArray() });
         cmd.ExecuteNonQuery();
@@ -319,6 +326,26 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
             { Value = w.Events.ToArray() });
         cmd.ExecuteNonQuery();
     }
+
+    public void UpdateUser(User u) => Exec(u.TenantId,
+        "UPDATE users SET totp_secret=@ts, mfa_enabled=@mfa, employee_code=@ec WHERE tenant_id=@t AND id=@id",
+        ("ts", u.TotpSecret), ("mfa", u.MfaEnabled), ("ec", u.EmployeeCode),
+        ("t", u.TenantId), ("id", u.Id));
+    public IReadOnlyList<Payslip> ListPayslipsForEmployee(Guid tenantId, string employeeCode) =>
+        Query(tenantId, "SELECT * FROM payslips WHERE tenant_id=@t AND employee_code=@c ORDER BY month DESC",
+            r => new Payslip(G(r, "id"), G(r, "tenant_id"), G(r, "payroll_run_id"), S(r, "employee_code"),
+                S(r, "month"), D(r, "gross"), D(r, "pf"), D(r, "esi"), D(r, "professional_tax"),
+                D(r, "tds"), D(r, "net"), r.GetInt32(r.GetOrdinal("tax_rule_version"))),
+            ("t", tenantId), ("c", employeeCode));
+    public void AddNotification(Notification n) => Exec(n.TenantId,
+        "INSERT INTO notifications(id,tenant_id,recipient_email,subject,body,channel,status,created_at) VALUES(@id,@t,@e,@s,@b,@ch,@st,@at)",
+        ("id", n.Id), ("t", n.TenantId), ("e", n.RecipientEmail), ("s", n.Subject),
+        ("b", n.Body), ("ch", n.Channel), ("st", n.Status), ("at", n.CreatedAt));
+    public IReadOnlyList<Notification> ListNotifications(Guid tenantId, string? recipientEmail = null) =>
+        Query(tenantId, "SELECT * FROM notifications WHERE tenant_id=@t AND (@e IS NULL OR recipient_email=@e) ORDER BY created_at DESC LIMIT 100",
+            r => new Notification(G(r, "id"), G(r, "tenant_id"), S(r, "recipient_email"),
+                S(r, "subject"), S(r, "body"), S(r, "channel"), S(r, "status"), DTO(r, "created_at")),
+            ("t", tenantId), ("e", recipientEmail));
 
     // Audit
     public void AddAudit(AuditEntry a) => Exec(a.TenantId,

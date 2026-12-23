@@ -32,7 +32,9 @@ Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-d
 - [x] Marketplace: app catalogue + per-tenant install, scoped API keys (hash-only), webhooks, public API
 - [x] PostgreSQL store (Npgsql, RLS tenant context, tracked migrations) with in-memory fallback for dev
 - [x] Deployment: Dockerfiles + India-region deployment guide (`docs/DEPLOYMENT.md`)
-- [ ] Next: ESS payslip view, email notifications, production hardening (MFA/SSO)
+- [x] ESS: employee self-service profile + own payslips only (linked employee code)
+- [x] Notifications outbox (leave decisions, payslip-ready) + MFA TOTP enrol/verify/login gate
+- [ ] Next: SSO (OIDC), SMTP sending, production hardening
 
 ## Run it
 ```bash

@@ -30,6 +30,7 @@ public sealed class InMemoryHcmStore : IHcmStore
     private readonly ConcurrentDictionary<Guid, TenantAppInstall> _installs = new();
     private readonly ConcurrentDictionary<Guid, ApiKeyRecord> _apiKeys = new();
     private readonly ConcurrentDictionary<Guid, WebhookSubscription> _webhooks = new();
+    private readonly ConcurrentBag<Notification> _notifications = new();
 
     public Tenant? FindTenantBySlug(string slug) =>
         _tenants.Values.FirstOrDefault(t => t.Slug == slug);
@@ -133,6 +134,15 @@ public sealed class InMemoryHcmStore : IHcmStore
     public IReadOnlyList<WebhookSubscription> ListWebhooks(Guid tenantId) =>
         _webhooks.Values.Where(w => w.TenantId == tenantId).ToList();
     public void SaveWebhook(WebhookSubscription item) => _webhooks[item.Id] = item;
+    public void UpdateUser(User user) => _users[user.Id] = user;
+    public IReadOnlyList<Payslip> ListPayslipsForEmployee(Guid tenantId, string employeeCode) =>
+        _payslips.Values.Where(p => p.TenantId == tenantId && p.EmployeeCode == employeeCode)
+            .OrderByDescending(p => p.Month).ToList();
+    public void AddNotification(Notification item) => _notifications.Add(item);
+    public IReadOnlyList<Notification> ListNotifications(Guid tenantId, string? recipientEmail = null) =>
+        _notifications.Where(n => n.TenantId == tenantId &&
+            (recipientEmail is null || n.RecipientEmail == recipientEmail))
+            .OrderByDescending(n => n.CreatedAt).ToList();
     public void AddAudit(AuditEntry entry) => _audit.Add(entry);
     public IReadOnlyList<AuditEntry> ListAudit(Guid tenantId) =>
         _audit.Where(a => a.TenantId == tenantId).OrderByDescending(a => a.At).ToList();
@@ -252,6 +262,9 @@ public static class DemoSeed
                 Location: company.Contains("TechNova") ? "Bengaluru" : "Pune",
                 ManagerEmployeeCode: e.Code.EndsWith("001") ? employees[1].Code : null));
         }
+        store.AddUser(new User(Guid.NewGuid(), tenant.Id, employees[0].Name, employees[0].Email,
+            hasher.Hash(DemoPassword), [Roles.Employee], DateTimeOffset.UtcNow,
+            EmployeeCode: employees[0].Code));
         store.EnsureLocation(tenant.Id, company.Contains("TechNova") ? "Bengaluru" : "Pune",
             company.Contains("TechNova") ? "Bengaluru" : "Pune",
             company.Contains("TechNova") ? "Karnataka" : "Maharashtra");
