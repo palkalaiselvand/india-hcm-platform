@@ -7,7 +7,11 @@ export const metadata = {
   manifest: "/manifest.json",
 };
 export const viewport = { themeColor: "#0f766e", width: "device-width", initialScale: 1 };
-const NAV = [["Home", "/"], ["Employees", "/employees"], ["Import", "/employees/import"], ["Time & Leave", "/time"], ["Payroll", "/payroll"], ["Marketplace", "/marketplace"], ["My Payslips", "/me"], ["More", "/login"]];
+const NAV = [["Home", "/"], ["Employees", "/employees"], ["Time & Leave", "/time"], ["Payroll", "/payroll"],
+  ["Performance", "/performance"], ["Recruitment", "/recruitment"], ["Assets", "/assets"],
+  ["Expenses", "/expenses"], ["Holidays & Shifts", "/calendar"], ["Billing", "/billing"],
+  ["Marketplace", "/marketplace"], ["My Payslips", "/me"], ["More", "/more"]];
+const BOTTOM_NAV = [["Home", "/"], ["Employees", "/employees"], ["Time", "/time"], ["Payroll", "/payroll"], ["More", "/more"]];
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
@@ -21,7 +25,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         </aside>
         <main className="main">{children}</main>
         <nav className="bottom-nav" aria-label="Primary">
-          {NAV.map(([label, href]) => <a key={label} href={href}>{label}</a>)}
+          {BOTTOM_NAV.map(([label, href]) => <a key={label} href={href}>{label}</a>)}
         </nav>
       </div>
     </body></html>
