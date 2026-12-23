@@ -1,33 +1,25 @@
 import "./globals.css";
+import type { Metadata, Viewport } from "next";
+import { Anek_Latin } from "next/font/google";
 import type { ReactNode } from "react";
 
-export const metadata = {
-  title: "India HCM",
-  description: "HR, Time, Onboarding, Payroll and Tax for India",
+const anek = Anek_Latin({ subsets: ["latin", "latin-ext"], axes: ["wdth"], display: "swap", variable: "--font-anek" });
+
+export const metadata: Metadata = {
+  title: { default: "India HCM", template: "%s | India HCM" },
+  description: "Leave, attendance, salaries and Indian payroll taxes in one place.",
   manifest: "/manifest.json",
 };
-export const viewport = { themeColor: "#0f766e", width: "device-width", initialScale: 1 };
-const NAV = [["Home", "/"], ["Employees", "/employees"], ["Time & Leave", "/time"], ["Payroll", "/payroll"],
-  ["Performance", "/performance"], ["Recruitment", "/recruitment"], ["Assets", "/assets"],
-  ["Expenses", "/expenses"], ["Holidays & Shifts", "/calendar"], ["Billing", "/billing"],
-  ["Marketplace", "/marketplace"], ["My Payslips", "/me"], ["More", "/more"]];
-const BOTTOM_NAV = [["Home", "/"], ["Employees", "/employees"], ["Time", "/time"], ["Payroll", "/payroll"], ["More", "/more"]];
+export const viewport: Viewport = { themeColor: "#0a2e2b", width: "device-width", initialScale: 1, viewportFit: "cover" };
+
+// Runs before the first paint, so a dark screen never flashes white.
+const BEFORE_PAINT = `try{if(localStorage.getItem("hcm_theme")==="dark")document.documentElement.dataset.theme="dark"}catch{}
+if("serviceWorker"in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{})`;
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en-IN"><body>
-      <script dangerouslySetInnerHTML={{ __html:
-        "if('serviceWorker' in navigator){navigator.serviceWorker.register('/sw.js')}" }} />
-      <div className="shell">
-        <aside className="sidebar">
-          <strong>India HCM</strong>
-          {NAV.map(([label, href]) => <a key={label} href={href}>{label}</a>)}
-        </aside>
-        <main className="main">{children}</main>
-        <nav className="bottom-nav" aria-label="Primary">
-          {BOTTOM_NAV.map(([label, href]) => <a key={label} href={href}>{label}</a>)}
-        </nav>
-      </div>
-    </body></html>
+    <html lang="en-IN" className={anek.variable} suppressHydrationWarning>
+      <body><script dangerouslySetInnerHTML={{ __html: BEFORE_PAINT }} />{children}</body>
+    </html>
   );
 }
