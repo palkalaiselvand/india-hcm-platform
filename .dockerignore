@@ -1,0 +1,11 @@
+.git
+.github
+.env*
+**/bin
+**/obj
+**/node_modules
+**/.next
+**/TestResults
+src/web
+tests
+docs

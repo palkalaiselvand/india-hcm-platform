@@ -5,10 +5,8 @@
       <DataCollector friendlyName="XPlat code coverage">
         <Configuration>
           <Format>cobertura</Format>
-          <!-- PostgresHcmStore needs a live PostgreSQL; it is covered by the
-               manual dry-run + RLS verification, not unit CI. Everything else
-               (Domain, Application, InMemory store, API) is in scope. -->
-          <Exclude>[Hcm.Infrastructure]Hcm.Infrastructure.PostgresHcmStore,[Hcm.Infrastructure]Hcm.Infrastructure.DemoSeed</Exclude>
+          <!-- Nothing is left out. PostgresHcmStore only counts when HCM_TEST_POSTGRES is set,
+               as it is in CI. Without it, a local run reports lower coverage. -->
           <ExcludeByAttribute>ExcludeFromCodeCoverage,GeneratedCodeAttribute</ExcludeByAttribute>
           <SkipAutoProps>true</SkipAutoProps>
         </Configuration>

@@ -1,38 +1,51 @@
-# Testing strategy
+# Testing
 
-Every commit to `main` (and every pull request) runs the full suite in GitHub Actions
-(`.github/workflows/ci.yml`). No merge is green unless unit + integration + web build pass.
+Every pull request and every commit to `main` runs `.github/workflows/ci.yml`: unit tests, all tests on a real PostgreSQL with coverage, the web checks, and a build of both containers.
 
-## Categories (xUnit traits)
+## API tests
 
-| Trait | What | Gate |
+| Trait | What | Blocks a merge |
 |---|---|---|
-| `Category=Unit` | Pure logic: tax engine, masking, slug, TOTP, password/JWT, services, in-memory store isolation | Blocking |
-| `Category=Integration` | Full HTTP pipeline via `WebApplicationFactory` (Testing env: in-memory store, no demo seed, no rate limiting). Every API feature: auth/MFA/refresh/SSO-501, HR CRUD + import, onboarding, time/leave, payroll/tax/compliance/reports, marketplace + public API, performance/documents/expenses, ATS/assets/analytics/audit/AI/billing/ESS, cross-tenant isolation | Blocking |
-| `Category=Flaky` | Known-intermittent tests, quarantined | Non-blocking job, tracked below |
-
-Run locally:
+| `Category=Unit` | Tax, payroll and rules on their own, and both stores | Yes |
+| `Category=Integration` | The whole API over HTTP, startup checks, and what only a real database can show | Yes |
+| `Category=Flaky` | Tests that fail now and then, set aside | No |
 
 ```bash
-dotnet test --filter "Category=Unit"
-dotnet test --filter "Category=Integration"
-dotnet test --settings coverlet.runsettings --collect:"XPlat Code Coverage"
+dotnet test IndiaHcmPlatform.sln --filter "Category=Unit"
+dotnet test IndiaHcmPlatform.sln --settings coverlet.runsettings --collect:"XPlat Code Coverage"
 ```
+
+**On PostgreSQL.** Set `HCM_TEST_POSTGRES` to a connection that may create databases and roles. The tests make their own database and drop it. They connect as a restricted role like the one in production, so Row-Level Security is really tested. Without the variable those tests are skipped, and the store tests run in memory only.
+
+```bash
+HCM_TEST_POSTGRES="Host=localhost;Port=5432;Username=hcm;Password=hcm-dev-only;Database=postgres" dotnet test IndiaHcmPlatform.sln
+```
+
+| File | What it covers |
+|---|---|
+| `UnitTests.cs` | Tax, domain rules, security and services |
+| `PayrollTests.cs` | Who is paid, how much and when, second approvals, bank file, returns |
+| `StoreUnitTests.cs` | Every store method, on both stores, and that one company can't see another's data |
+| `PostgresTests.cs` | Migrations, the restricted role, append-only tables, two people pressing the same button at once |
+| `AccessTests.cs` | Every endpoint against every role. A new endpoint without a rule fails here. |
+| `TenancyAndAuthTests.cs` | Signup, sign-in, two-step codes, invitations, password resets, sessions |
+| `IntegrationTests.cs` | Each area over HTTP, including another company's IDs |
+
+## Web tests
+
+```bash
+cd src/web && npm run lint && npm run typecheck && npm test
+```
+
+`tests/` covers money and dates, CSV, menus by role, token renewal, sign-in with a code, two-step setup, choosing people, and the payroll run screen. The API is faked. There is no automated test yet that drives a browser against the real API.
 
 ## Coverage
 
-Coverlet (cobertura) runs on every CI build; the report is uploaded as the
-`coverage-report` artifact and the line-coverage % is printed in the job summary.
-Scope: Domain, Application, Infrastructure (in-memory), API.
-Excluded, with reason: `PostgresHcmStore` (needs live PostgreSQL — verified by the
-go-live dry run + RLS proof; add Testcontainers when Docker is available in CI)
-and `DemoSeed` (demo data only). External-provider paths (SSO IdP, SMTP send,
-Razorpay order, LLM call) are covered up to the unconfigured/error branch; the
-live-provider branch needs real credentials.
+CI fails when line coverage is below `COVERAGE_MIN`. Raise it as coverage grows. Lowering it needs a note here.
 
-Target: 100% of in-scope reachable code. The CI gate fails below the current
-ratchet in `ci.yml` (`COVERAGE_MIN`); raise it as coverage grows, never lower it
-without a note here.
+Nothing is left out any more. `PostgresHcmStore` and the demo data used to be excluded, which hid that the store had no tests. A run without `HCM_TEST_POSTGRES` therefore shows lower coverage than CI.
+
+What stays uncovered is mostly the live side of outside services: the sign-on provider, the mail server, creating a Razorpay order, and the assistant.
 
 ## Flaky tests: identify, tag, fix
 

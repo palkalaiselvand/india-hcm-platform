@@ -1,5 +1,7 @@
 # India HCM Platform — Complete Build Plan From Scratch
 
+> This is the target, written before the code. It is not a description of what exists. See the [README](../README.md) for that.
+
 **Product:** Multi-tenant, device-responsive, end-to-end HCM for India
 **Modules:** HR Core, Time & Attendance, Leave, Onboarding, Payroll, Tax & Compliance, Marketplace / Integrations, Security & Admin
 **Tenancy model:** Shared application + shared database, every tenant-owned row isolated by `tenant_id`
