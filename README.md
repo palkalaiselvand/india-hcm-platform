@@ -52,7 +52,9 @@ Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-d
 - [x] Go-live dry run on fresh PostgreSQL (all migrations, full customer journey)
 - [x] Pricing plans (Starter ₹49 / Growth ₹99 / Enterprise ₹199 per employee/month)
 - [x] Subscriptions + GST invoices, Razorpay order + signed webhook (config-gated)
-- [ ] Next: customer onboarding wizard, landing page
+- [x] Landing page with live dashboard, 3-step signup wizard (plan + holiday seed)
+- [x] Expanded unit tests (TOTP, working days, masking, pricing, holidays)
+- [ ] Next: CI workflow (needs Workflows permission), go-live
 
 ## Run it
 ```bash
