@@ -31,6 +31,7 @@ public sealed class InMemoryHcmStore : IHcmStore
     private readonly ConcurrentDictionary<Guid, ApiKeyRecord> _apiKeys = new();
     private readonly ConcurrentDictionary<Guid, WebhookSubscription> _webhooks = new();
     private readonly ConcurrentBag<Notification> _notifications = new();
+    private readonly ConcurrentDictionary<Guid, RefreshToken> _refreshTokens = new();
 
     public Tenant? FindTenantBySlug(string slug) =>
         _tenants.Values.FirstOrDefault(t => t.Slug == slug);
@@ -143,6 +144,20 @@ public sealed class InMemoryHcmStore : IHcmStore
         _notifications.Where(n => n.TenantId == tenantId &&
             (recipientEmail is null || n.RecipientEmail == recipientEmail))
             .OrderByDescending(n => n.CreatedAt).ToList();
+    public void SaveRefreshToken(RefreshToken item) => _refreshTokens[item.Id] = item;
+    public RefreshToken? FindRefreshToken(string tokenHash) =>
+        _refreshTokens.Values.FirstOrDefault(t => t.TokenHash == tokenHash && !t.Revoked);
+    public User? FindUserById(Guid tenantId, Guid userId) =>
+        _users.Values.FirstOrDefault(u => u.TenantId == tenantId && u.Id == userId);
+    public void MarkNotificationSent(Guid tenantId, Guid id, string status)
+    {
+        var items = _notifications.ToList();
+        var old = items.FirstOrDefault(n => n.TenantId == tenantId && n.Id == id);
+        if (old is null) return;
+        // ConcurrentBag has no remove-by-id; rebuild (small outbox in dev store).
+        while (_notifications.TryTake(out _)) { }
+        foreach (var n in items) _notifications.Add(n.Id == id ? n with { Status = status } : n);
+    }
     public void AddAudit(AuditEntry entry) => _audit.Add(entry);
     public IReadOnlyList<AuditEntry> ListAudit(Guid tenantId) =>
         _audit.Where(a => a.TenantId == tenantId).OrderByDescending(a => a.At).ToList();

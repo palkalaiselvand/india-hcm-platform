@@ -165,3 +165,6 @@ public static class MarketplaceCatalogue
         new("slack-notify", "Slack Notifications", "Communication", "Leave and payroll alerts in Slack", ["leave.read"]),
     ];
 }
+
+public sealed record RefreshToken(Guid Id, Guid TenantId, Guid UserId, string TokenHash,
+    DateTimeOffset ExpiresAt, bool Revoked = false) : ITenantOwned;

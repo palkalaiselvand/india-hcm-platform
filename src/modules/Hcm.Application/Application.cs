@@ -55,6 +55,10 @@ public interface IHcmStore
     IReadOnlyList<Payslip> ListPayslipsForEmployee(Guid tenantId, string employeeCode);
     void AddNotification(Notification item);
     IReadOnlyList<Notification> ListNotifications(Guid tenantId, string? recipientEmail = null);
+    void SaveRefreshToken(RefreshToken item);
+    RefreshToken? FindRefreshToken(string tokenHash);
+    User? FindUserById(Guid tenantId, Guid userId);
+    void MarkNotificationSent(Guid tenantId, Guid id, string status);
     void AddAudit(AuditEntry entry);
     IReadOnlyList<AuditEntry> ListAudit(Guid tenantId);
 }

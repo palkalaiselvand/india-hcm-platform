@@ -347,6 +347,23 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
                 S(r, "subject"), S(r, "body"), S(r, "channel"), S(r, "status"), DTO(r, "created_at")),
             ("t", tenantId), ("e", recipientEmail));
 
+    public void SaveRefreshToken(RefreshToken t) => Exec(t.TenantId, """
+        INSERT INTO refresh_tokens(id,tenant_id,user_id,token_hash,expires_at,revoked)
+        VALUES(@id,@t,@u,@h,@exp,@rev) ON CONFLICT(id) DO UPDATE SET revoked=@rev
+        """, ("id", t.Id), ("t", t.TenantId), ("u", t.UserId), ("h", t.TokenHash),
+        ("exp", t.ExpiresAt), ("rev", t.Revoked));
+    public RefreshToken? FindRefreshToken(string tokenHash) => Query(null,
+        "SELECT * FROM refresh_tokens WHERE token_hash=@h AND NOT revoked",
+        r => new RefreshToken(G(r, "id"), G(r, "tenant_id"), G(r, "user_id"),
+            S(r, "token_hash"), DTO(r, "expires_at"), r.GetBoolean(r.GetOrdinal("revoked"))),
+        ("h", tokenHash)).FirstOrDefault();
+    public User? FindUserById(Guid tenantId, Guid userId) => Query(tenantId,
+        "SELECT * FROM users WHERE tenant_id=@t AND id=@id", MapUser,
+        ("t", tenantId), ("id", userId)).FirstOrDefault();
+    public void MarkNotificationSent(Guid tenantId, Guid id, string status) => Exec(tenantId,
+        "UPDATE notifications SET status=@st WHERE tenant_id=@t AND id=@id",
+        ("st", status), ("t", tenantId), ("id", id));
+
     // Audit
     public void AddAudit(AuditEntry a) => Exec(a.TenantId,
         "INSERT INTO audit_log(id,tenant_id,actor_user_id,action,entity,entity_id,at) VALUES(@id,@t,@actor,@action,@entity,@eid,@at)",

@@ -1,4 +1,14 @@
+using System.Net;
+using System.Net.Mail;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.RateLimiting;
 using Hcm.Application;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.IdentityModel.Protocols;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Microsoft.IdentityModel.Tokens;
+using System.IdentityModel.Tokens.Jwt;
 using Hcm.Domain;
 using Hcm.Infrastructure;
 
@@ -21,11 +31,23 @@ builder.Services.AddSingleton<TenantOnboardingService>();
 builder.Services.AddSingleton<AuthService>();
 builder.Services.AddSingleton<EmployeeImportService>();
 builder.Services.AddSingleton<PayrollService>();
+builder.Services.AddRateLimiter(o =>
+{
+    o.RejectionStatusCode = 429;
+    o.AddPolicy("auth", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1) }));
+    o.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 600, Window = TimeSpan.FromMinutes(1) }));
+});
 builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
     p.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod())); // tighten per-environment in Phase 1
 
 var app = builder.Build();
 app.UseCors();
+app.UseRateLimiter();
 if (app.Environment.IsDevelopment()) { app.UseSwagger(); app.UseSwaggerUI(); }
 
 // Demo data: on by default for local/demo, must be off in production.
@@ -51,7 +73,7 @@ static IResult Require(HttpContext ctx, ITokenService tokens, string permission,
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "india-hcm-api", phase = 0 }));
 
-app.MapPost("/api/v1/tenants/signup", (SignupRequest req, TenantOnboardingService onboarding, ITokenService tokens) =>
+app.MapPost("/api/v1/tenants/signup", (SignupRequest req, TenantOnboardingService onboarding, ITokenService tokens, IHcmStore store) =>
 {
     if (string.IsNullOrWhiteSpace(req.CompanyName) || string.IsNullOrWhiteSpace(req.AdminName)
         || !req.Email.Contains('@') || req.Password.Length < 10)
@@ -59,12 +81,12 @@ app.MapPost("/api/v1/tenants/signup", (SignupRequest req, TenantOnboardingServic
     try
     {
         var (tenant, admin) = onboarding.Signup(req.CompanyName, req.AdminName, req.Email, req.Password);
-        return Results.Created($"/api/v1/tenants/{tenant.Slug}", AuthResponse(tenant, admin, tokens));
+        return Results.Created($"/api/v1/tenants/{tenant.Slug}", AuthResponse(tenant, admin, tokens, store));
     }
     catch (InvalidOperationException ex) { return Results.Conflict(new { error = ex.Message }); }
 });
 
-app.MapPost("/api/v1/auth/login", (LoginRequest req, AuthService auth, ITokenService tokens) =>
+app.MapPost("/api/v1/auth/login", (LoginRequest req, AuthService auth, ITokenService tokens, IHcmStore store) =>
 {
     var result = auth.Login(req.TenantSlug, req.Email, req.Password);
     // Same generic error for unknown tenant / user / password: no account enumeration.
@@ -74,8 +96,8 @@ app.MapPost("/api/v1/auth/login", (LoginRequest req, AuthService auth, ITokenSer
     if (loggedIn.MfaEnabled && (req.MfaCode is null || loggedIn.TotpSecret is null
         || !Totp.Verify(loggedIn.TotpSecret, req.MfaCode)))
         return Results.Json(new { error = "MFA code required.", mfaRequired = true }, statusCode: 401);
-    return Results.Ok(AuthResponse(result.Value.Tenant, loggedIn, tokens));
-});
+    return Results.Ok(AuthResponse(result.Value.Tenant, loggedIn, tokens, store));
+}).RequireRateLimiting("auth");
 
 app.MapGet("/api/v1/me", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
 {
@@ -679,6 +701,110 @@ app.MapPost("/api/v1/me/mfa/verify", (MfaVerifyRequest req, HttpContext ctx, ITo
     return Results.Ok(new { mfaEnabled = true });
 });
 
+
+// ---- Refresh tokens (rotating, hashed at rest) ----
+app.MapPost("/api/v1/auth/refresh", (RefreshRequest req, ITokenService tokens, IHcmStore store) =>
+{
+    var record = store.FindRefreshToken(HashToken(req.RefreshToken));
+    if (record is null || record.ExpiresAt < DateTimeOffset.UtcNow)
+        return Results.Json(new { error = "Invalid or expired refresh token." }, statusCode: 401);
+    var user = store.FindUserById(record.TenantId, record.UserId);
+    var tenant = store.FindTenant(record.TenantId);
+    if (user is null || tenant is null) return Results.Unauthorized();
+    store.SaveRefreshToken(record with { Revoked = true }); // rotation: old token dies
+    return Results.Ok(AuthResponse(tenant, user, tokens, store));
+}).RequireRateLimiting("auth");
+app.MapPost("/api/v1/auth/logout", (RefreshRequest req, IHcmStore store) =>
+{
+    var record = store.FindRefreshToken(HashToken(req.RefreshToken));
+    if (record is not null) store.SaveRefreshToken(record with { Revoked = true });
+    return Results.Ok(new { loggedOut = true });
+});
+
+// ---- SSO (OIDC authorization code flow) ----
+// Config: Sso:Authority, Sso:ClientId, Sso:ClientSecret, Sso:RedirectUri
+app.MapGet("/api/v1/auth/sso/{tenantSlug}/login", (string tenantSlug, HttpContext ctx, IConfiguration config, IHcmStore store) =>
+{
+    var authority = config["Sso:Authority"]; var clientId = config["Sso:ClientId"];
+    var redirect = config["Sso:RedirectUri"];
+    if (authority is null || clientId is null || redirect is null)
+        return Results.Json(new { error = "SSO is not configured." }, statusCode: 501);
+    if (store.FindTenantBySlug(tenantSlug) is null) return Results.NotFound();
+    var state = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+    ctx.Response.Cookies.Append("sso_state", $"{tenantSlug}:{state}",
+        new CookieOptions { HttpOnly = true, Secure = true, SameSite = SameSiteMode.Lax, MaxAge = TimeSpan.FromMinutes(10) });
+    var url = $"{authority.TrimEnd('/')}/authorize?response_type=code&client_id={Uri.EscapeDataString(clientId)}" +
+        $"&redirect_uri={Uri.EscapeDataString(redirect)}&scope=openid%20email%20profile&state={state}";
+    return Results.Redirect(url);
+});
+app.MapGet("/api/v1/auth/sso/callback", async (string code, string state, HttpContext ctx,
+    IConfiguration config, IHcmStore store, ITokenService tokens) =>
+{
+    var authority = config["Sso:Authority"]; var clientId = config["Sso:ClientId"];
+    var secret = config["Sso:ClientSecret"]; var redirect = config["Sso:RedirectUri"];
+    if (authority is null || clientId is null || secret is null || redirect is null)
+        return Results.Json(new { error = "SSO is not configured." }, statusCode: 501);
+    var cookie = ctx.Request.Cookies["sso_state"] ?? "";
+    var parts = cookie.Split(':');
+    if (parts.Length != 2 || parts[1] != state)
+        return Results.BadRequest(new { error = "Invalid SSO state." });
+    var tenant = store.FindTenantBySlug(parts[0]);
+    if (tenant is null) return Results.NotFound();
+    var discovery = new ConfigurationManager<OpenIdConnectConfiguration>(
+        $"{authority.TrimEnd('/')}/.well-known/openid-configuration",
+        new OpenIdConnectConfigurationRetriever());
+    var oidc = await discovery.GetConfigurationAsync(CancellationToken.None);
+    using var http = new HttpClient();
+    var tokenResponse = await http.PostAsync(oidc.TokenEndpoint, new FormUrlEncodedContent(new Dictionary<string, string>
+    {
+        ["grant_type"] = "authorization_code", ["code"] = code,
+        ["redirect_uri"] = redirect, ["client_id"] = clientId, ["client_secret"] = secret,
+    }));
+    if (!tokenResponse.IsSuccessStatusCode) return Results.Unauthorized();
+    var payload = System.Text.Json.JsonDocument.Parse(await tokenResponse.Content.ReadAsStringAsync());
+    var idToken = payload.RootElement.GetProperty("id_token").GetString()!;
+    var handler = new JwtSecurityTokenHandler();
+    var principal = handler.ValidateToken(idToken, new TokenValidationParameters
+    {
+        ValidIssuer = oidc.Issuer, ValidAudience = clientId,
+        IssuerSigningKeys = oidc.SigningKeys, ValidateLifetime = true,
+    }, out _);
+    var email = principal.FindFirst("email")?.Value;
+    var user = email is null ? null : store.FindUser(tenant.Id, email);
+    if (user is null) return Results.Json(new { error = "No user for this email in the workspace." }, statusCode: 403);
+    return Results.Ok(AuthResponse(tenant, user, tokens, store));
+});
+
+// ---- Notification dispatch (SMTP) ----
+// Config: Smtp:Host, Smtp:Port, Smtp:User, Smtp:Password, Smtp:From
+app.MapPost("/api/v1/notifications/dispatch", (HttpContext ctx, ITokenService tokens,
+    IHcmStore store, IConfiguration config) =>
+{
+    var gate = Require(ctx, tokens, Permissions.TenantAdmin, out var user);
+    if (gate != Results.Empty) return gate;
+    var queued = store.ListNotifications(user.TenantId).Where(n => n.Status == "Queued").ToList();
+    var host = config["Smtp:Host"];
+    if (host is null)
+        return Results.Ok(new { queued = queued.Count, sent = 0, note = "SMTP not configured; notifications stay queued." });
+    var sent = 0; var failed = 0;
+    using var smtp = new SmtpClient(host, config.GetValue("Smtp:Port", 587))
+    {
+        EnableSsl = true,
+        Credentials = new NetworkCredential(config["Smtp:User"], config["Smtp:Password"]),
+    };
+    foreach (var n in queued)
+    {
+        try
+        {
+            smtp.Send(new MailMessage(config["Smtp:From"] ?? "no-reply@example.com",
+                n.RecipientEmail, n.Subject, n.Body));
+            store.MarkNotificationSent(user.TenantId, n.Id, "Sent"); sent++;
+        }
+        catch { store.MarkNotificationSent(user.TenantId, n.Id, "Failed"); failed++; }
+    }
+    return Results.Ok(new { queued = queued.Count, sent, failed });
+});
+
 app.MapGet("/api/v1/audit", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
 {
     var gate = Require(ctx, tokens, Permissions.AuditRead, out var user);
@@ -686,9 +812,19 @@ app.MapGet("/api/v1/audit", (HttpContext ctx, ITokenService tokens, IHcmStore st
     return Results.Ok(store.ListAudit(user.TenantId));
 });
 
-static object AuthResponse(Tenant tenant, User user, ITokenService tokens) => new
+static string HashToken(string raw) =>
+    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
+static string IssueRefreshToken(IHcmStore store, User user)
+{
+    var raw = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
+    store.SaveRefreshToken(new RefreshToken(Guid.NewGuid(), user.TenantId, user.Id,
+        HashToken(raw), DateTimeOffset.UtcNow.AddDays(14)));
+    return raw;
+}
+static object AuthResponse(Tenant tenant, User user, ITokenService tokens, IHcmStore store) => new
 {
     token = tokens.Issue(user, tenant),
+    refreshToken = IssueRefreshToken(store, user),
     tenant = new { id = tenant.Id, name = tenant.Name, slug = tenant.Slug, plan = tenant.Plan },
     user = new { id = user.Id, name = user.FullName, email = user.Email, roles = user.Roles },
 };
@@ -730,3 +866,5 @@ public sealed record ApiKeyRequest(string? Name, string[]? Scopes);
 public sealed record WebhookRequest(string Url, string[]? Events);
 
 public sealed record MfaVerifyRequest(string Code);
+
+public sealed record RefreshRequest(string RefreshToken);

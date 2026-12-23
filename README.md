@@ -34,7 +34,9 @@ Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-d
 - [x] Deployment: Dockerfiles + India-region deployment guide (`docs/DEPLOYMENT.md`)
 - [x] ESS: employee self-service profile + own payslips only (linked employee code)
 - [x] Notifications outbox (leave decisions, payslip-ready) + MFA TOTP enrol/verify/login gate
-- [ ] Next: SSO (OIDC), SMTP sending, production hardening
+- [x] Refresh tokens (rotating, hashed, 14-day), rate limiting (auth 20/min/IP, global 600/min/IP)
+- [x] SSO OIDC authorization-code flow (config-gated) + SMTP notification dispatch
+- [ ] Next: leave/holiday calendar, salary structures, production hardening
 
 ## Run it
 ```bash
