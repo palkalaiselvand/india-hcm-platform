@@ -42,12 +42,26 @@ builder.Services.AddRateLimiter(o =>
             ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
             _ => new FixedWindowRateLimiterOptions { PermitLimit = 600, Window = TimeSpan.FromMinutes(1) }));
 });
+var corsOrigins = builder.Configuration.GetSection("Cors:Origins").Get<string[]>();
 builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
-    p.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod())); // tighten per-environment in Phase 1
+{
+    if (corsOrigins is { Length: > 0 }) p.WithOrigins(corsOrigins);
+    else p.AllowAnyOrigin(); // dev only — set Cors:Origins in production
+    p.AllowAnyHeader().AllowAnyMethod();
+}));
 
 var app = builder.Build();
 app.UseCors();
 app.UseRateLimiter();
+app.Use(async (ctx, next) =>
+{
+    ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    ctx.Response.Headers["X-Frame-Options"] = "DENY";
+    ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
+    if (!ctx.RequestServices.GetRequiredService<IWebHostEnvironment>().IsDevelopment())
+        ctx.Response.Headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
+    await next();
+});
 if (app.Environment.IsDevelopment()) { app.UseSwagger(); app.UseSwaggerUI(); }
 
 // Demo data: on by default for local/demo, must be off in production.
@@ -1129,6 +1143,81 @@ app.MapGet("/api/v1/analytics/overview", (HttpContext ctx, ITokenService tokens,
     });
 });
 
+
+app.MapGet("/health/ready", (IHcmStore store) =>
+{
+    try { _ = store.ListEmployees(Guid.Empty); return Results.Ok(new { status = "ready" }); }
+    catch { return Results.Json(new { status = "not-ready" }, statusCode: 503); }
+});
+
+// ---- AI assistant ----
+// Config: Ai:Endpoint (OpenAI-compatible chat completions URL), Ai:ApiKey, Ai:Model.
+// Without config, answers from tenant data with deterministic rules.
+app.MapPost("/api/v1/ai/ask", async (AiAskRequest req, HttpContext ctx, ITokenService tokens,
+    IHcmStore store, IConfiguration config) =>
+{
+    var me = DbUser(ctx, tokens, store);
+    if (me is null) return Results.Unauthorized();
+    var question = req.Question.Trim();
+    var endpoint = config["Ai:Endpoint"]; var apiKey = config["Ai:ApiKey"];
+    if (endpoint is not null && apiKey is not null)
+    {
+        var context = $"Tenant employees: {store.ListEmployees(me.TenantId).Count}. " +
+            $"Holidays: {string.Join(", ", store.ListHolidays(me.TenantId).Select(h => $"{h.Name} {h.Date:dd-MMM}"))}. " +
+            $"Leave quotas: {string.Join(", ", LeavePolicy.AnnualQuota.Select(q => $"{q.Key} {q.Value}"))}.";
+        using var http = new HttpClient();
+        http.DefaultRequestHeaders.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", apiKey);
+        var body = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            model = config["Ai:Model"] ?? "gpt-4o-mini",
+            messages = new[]
+            {
+                new { role = "system", content = "You are the India HCM assistant. Answer briefly using only this tenant context: " + context },
+                new { role = "user", content = question },
+            },
+        });
+        var response = await http.PostAsync(endpoint,
+            new StringContent(body, Encoding.UTF8, "application/json"));
+        if (!response.IsSuccessStatusCode)
+            return Results.Json(new { error = "AI provider error." }, statusCode: 502);
+        var payload = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var aiAnswer = payload.RootElement.GetProperty("choices")[0]
+            .GetProperty("message").GetProperty("content").GetString();
+        return Results.Ok(new { answer = aiAnswer, source = "ai" });
+    }
+    var q = question.ToLowerInvariant();
+    string answer;
+    if (q.Contains("leave") && me.EmployeeCode is not null)
+    {
+        var used = store.ListLeave(me.TenantId)
+            .Where(l => l.EmployeeCode == me.EmployeeCode && l.Status == "Approved")
+            .GroupBy(l => l.LeaveType).ToDictionary(g => g.Key, g => g.Sum(l => l.Days));
+        answer = "Your leave balance: " + string.Join(", ", LeavePolicy.AnnualQuota
+            .Select(x => $"{x.Key} {x.Value - used.GetValueOrDefault(x.Key)} of {x.Value} days left")) + ".";
+    }
+    else if (q.Contains("holiday"))
+    {
+        var upcoming = store.ListHolidays(me.TenantId)
+            .Where(h => h.Date >= DateOnly.FromDateTime(DateTime.UtcNow)).Take(5).ToList();
+        answer = upcoming.Count == 0 ? "No upcoming holidays in the calendar yet."
+            : "Upcoming holidays: " + string.Join(", ", upcoming.Select(h => $"{h.Name} ({h.Date:dd-MMM-yyyy})")) + ".";
+    }
+    else if (q.Contains("payslip") || q.Contains("salary"))
+    {
+        var slip = me.EmployeeCode is null ? null
+            : store.ListPayslipsForEmployee(me.TenantId, me.EmployeeCode).FirstOrDefault();
+        answer = slip is null ? "No payslip generated for you yet."
+            : $"Your latest payslip is {slip.Month}: gross ₹{slip.Gross:N0}, net ₹{slip.Net:N0}.";
+    }
+    else if (q.Contains("headcount") || q.Contains("employees"))
+        answer = $"Your workspace has {store.ListEmployees(me.TenantId).Count} employees.";
+    else
+        answer = "I can answer about your leave balance, holidays, latest payslip and headcount. " +
+            "Configure Ai:Endpoint/Ai:ApiKey for full AI answers.";
+    return Results.Ok(new { answer, source = "rules" });
+});
+
 app.MapGet("/api/v1/audit", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
 {
     var gate = Require(ctx, tokens, Permissions.AuditRead, out var user);
@@ -1209,3 +1298,5 @@ public sealed record CandidateRequest(string Name, string Email, decimal? Expect
 public sealed record StageRequest(string Stage, DateOnly? JoiningDate);
 public sealed record AssetRequest(string AssetTag, string Name, string? Category);
 public sealed record AssignRequest(string? EmployeeCode);
+
+public sealed record AiAskRequest(string Question);

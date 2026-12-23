@@ -44,7 +44,10 @@ Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-d
 - [x] Recruitment ATS: jobs, candidate pipeline, hire → onboarding handoff
 - [x] Assets: register, assign/return with double-assign guard
 - [x] Analytics overview: headcount, departments, pipeline, pending items, latest payroll
-- [ ] Next: AI assistant, mobile PWA polish, production hardening
+- [x] AI assistant (OpenAI-compatible config; deterministic tenant-data fallback)
+- [x] PWA: manifest, service worker (API never cached), installable
+- [x] Hardening: security headers, config CORS, readiness probe, production checklist
+- [ ] Next: multi-language (Hindi/Tamil), reports export, go-live
 
 ## Run it
 ```bash

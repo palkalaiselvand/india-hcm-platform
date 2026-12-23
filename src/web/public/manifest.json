@@ -1,0 +1,11 @@
+{
+  "name": "India HCM",
+  "short_name": "IndiaHCM",
+  "description": "HR, Time, Onboarding, Payroll and Tax for India",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0f766e",
+  "lang": "en-IN",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
