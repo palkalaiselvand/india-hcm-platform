@@ -388,7 +388,9 @@ app.MapPost("/api/v1/leave", (LeaveRequestBody req, HttpContext ctx, ITokenServi
     if (!LeavePolicy.AnnualQuota.ContainsKey(req.LeaveType))
         return Results.BadRequest(new { error = $"Leave type must be one of: {string.Join(", ", LeavePolicy.AnnualQuota.Keys)}" });
     if (req.To < req.From) return Results.BadRequest(new { error = "End date cannot be before start date." });
-    var days = req.To.DayNumber - req.From.DayNumber + 1;
+    var holidayDates = store.ListHolidays(user.TenantId).Select(h => h.Date).ToHashSet();
+    var days = WorkingDays.Between(req.From, req.To, holidayDates);
+    if (days == 0) return Results.BadRequest(new { error = "Selected range has no working days (weekends/holidays only)." });
     var overlap = store.ListLeave(user.TenantId).Any(l => l.EmployeeCode == req.EmployeeCode
         && l.Status != "Rejected" && l.From <= req.To && req.From <= l.To);
     if (overlap) return Results.Conflict(new { error = "Overlaps an existing leave request." });
@@ -805,6 +807,106 @@ app.MapPost("/api/v1/notifications/dispatch", (HttpContext ctx, ITokenService to
     return Results.Ok(new { queued = queued.Count, sent, failed });
 });
 
+
+// ---- Holidays, shifts, regularization, salary structure ----
+app.MapGet("/api/v1/holidays", (HttpContext ctx, ITokenService tokens, IHcmStore store, int? year) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(store.ListHolidays(user.TenantId, year));
+});
+app.MapPost("/api/v1/holidays/seed-india/{year:int}", (int year, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    foreach (var (date, name) in IndiaHolidays.ForYear(year))
+        if (store.ListHolidays(user.TenantId, year).All(h => h.Date != date || h.Name != name))
+            store.SaveHoliday(new Holiday(Guid.NewGuid(), user.TenantId, date, name));
+    return Results.Ok(store.ListHolidays(user.TenantId, year));
+});
+app.MapPost("/api/v1/holidays", (HolidayRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    var holiday = new Holiday(Guid.NewGuid(), user.TenantId, req.Date, req.Name, req.Kind ?? "Public");
+    store.SaveHoliday(holiday);
+    return Results.Created($"/api/v1/holidays/{holiday.Id}", holiday);
+});
+app.MapGet("/api/v1/shifts", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(store.ListShifts(user.TenantId));
+});
+app.MapPost("/api/v1/shifts", (ShiftRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    var shift = new Shift(Guid.NewGuid(), user.TenantId, req.Name, req.Start, req.End, req.GraceMinutes ?? 15);
+    store.SaveShift(shift);
+    return Results.Created($"/api/v1/shifts/{shift.Id}", shift);
+});
+app.MapPost("/api/v1/attendance/regularize", (RegularizeRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    if (store.FindEmployeeByCode(user.TenantId, req.EmployeeCode) is null) return Results.NotFound();
+    var item = new AttendanceRegularization(Guid.NewGuid(), user.TenantId,
+        req.EmployeeCode, req.Date, req.Reason, "Pending");
+    store.SaveRegularization(item);
+    return Results.Created($"/api/v1/attendance/regularize/{item.Id}", item);
+});
+app.MapPost("/api/v1/attendance/regularize/{id:guid}/decision", (Guid id, DecisionRequest req,
+    HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.LeaveApprove, out var user);
+    if (gate != Results.Empty) return gate;
+    var item = store.FindRegularization(user.TenantId, id);
+    if (item is null) return Results.NotFound();
+    if (item.Status != "Pending") return Results.Conflict(new { error = $"Already {item.Status}." });
+    var updated = item with { Status = req.Decision };
+    store.SaveRegularization(updated);
+    if (req.Decision == "Approved")
+    {
+        var existing = store.FindAttendance(user.TenantId, item.EmployeeCode, item.Date);
+        store.SaveAttendance(new AttendanceRecord(existing?.Id ?? Guid.NewGuid(), user.TenantId,
+            item.EmployeeCode, item.Date,
+            new DateTimeOffset(item.Date.ToDateTime(new TimeOnly(9, 0)), TimeSpan.FromHours(5.5)),
+            new DateTimeOffset(item.Date.ToDateTime(new TimeOnly(18, 0)), TimeSpan.FromHours(5.5)),
+            "Present", "Regularized"));
+    }
+    return Results.Ok(updated);
+});
+app.MapPost("/api/v1/payroll/structure", (StructureRequest req, HttpContext ctx, ITokenService tokens) =>
+{
+    var gate = Require(ctx, tokens, Permissions.PayrollRead, out _);
+    if (gate != Results.Empty) return gate;
+    if (req.AnnualCtc <= 0) return Results.BadRequest(new { error = "Annual CTC must be positive." });
+    return Results.Ok(new SalaryStructure(req.AnnualCtc,
+        req.BasicPercent ?? 40, req.HraPercentOfBasic ?? 50).Breakup());
+});
+app.MapGet("/api/v1/leave/accrual/{employeeCode}", (string employeeCode, HttpContext ctx,
+    ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    var emp = store.FindEmployeeByCode(user.TenantId, employeeCode);
+    if (emp is null) return Results.NotFound();
+    var today = DateOnly.FromDateTime(DateTime.UtcNow);
+    var start = emp.JoiningDate.Year == today.Year ? emp.JoiningDate : new DateOnly(today.Year, 1, 1);
+    var months = Math.Max(0, (today.Year - start.Year) * 12 + today.Month - start.Month + 1);
+    var used = store.ListLeave(user.TenantId)
+        .Where(l => l.EmployeeCode == employeeCode && l.Status == "Approved")
+        .GroupBy(l => l.LeaveType).ToDictionary(g => g.Key, g => g.Sum(l => l.Days));
+    return Results.Ok(LeavePolicy.AnnualQuota.Select(q => new
+    {
+        leaveType = q.Key, annualQuota = q.Value,
+        accrued = Math.Round(q.Value * months / 12m, 1),
+        used = used.GetValueOrDefault(q.Key),
+        balance = Math.Round(q.Value * months / 12m, 1) - used.GetValueOrDefault(q.Key),
+    }));
+});
+
 app.MapGet("/api/v1/audit", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
 {
     var gate = Require(ctx, tokens, Permissions.AuditRead, out var user);
@@ -868,3 +970,8 @@ public sealed record WebhookRequest(string Url, string[]? Events);
 public sealed record MfaVerifyRequest(string Code);
 
 public sealed record RefreshRequest(string RefreshToken);
+
+public sealed record HolidayRequest(DateOnly Date, string Name, string? Kind);
+public sealed record ShiftRequest(string Name, TimeOnly Start, TimeOnly End, int? GraceMinutes);
+public sealed record RegularizeRequest(string EmployeeCode, DateOnly Date, string Reason);
+public sealed record StructureRequest(decimal AnnualCtc, decimal? BasicPercent, decimal? HraPercentOfBasic);

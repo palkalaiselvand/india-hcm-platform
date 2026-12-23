@@ -59,6 +59,13 @@ public interface IHcmStore
     RefreshToken? FindRefreshToken(string tokenHash);
     User? FindUserById(Guid tenantId, Guid userId);
     void MarkNotificationSent(Guid tenantId, Guid id, string status);
+    IReadOnlyList<Holiday> ListHolidays(Guid tenantId, int? year = null);
+    void SaveHoliday(Holiday item);
+    IReadOnlyList<Shift> ListShifts(Guid tenantId);
+    void SaveShift(Shift item);
+    IReadOnlyList<AttendanceRegularization> ListRegularizations(Guid tenantId);
+    AttendanceRegularization? FindRegularization(Guid tenantId, Guid id);
+    void SaveRegularization(AttendanceRegularization item);
     void AddAudit(AuditEntry entry);
     IReadOnlyList<AuditEntry> ListAudit(Guid tenantId);
 }

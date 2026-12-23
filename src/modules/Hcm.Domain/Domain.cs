@@ -168,3 +168,62 @@ public static class MarketplaceCatalogue
 
 public sealed record RefreshToken(Guid Id, Guid TenantId, Guid UserId, string TokenHash,
     DateTimeOffset ExpiresAt, bool Revoked = false) : ITenantOwned;
+
+public sealed record Holiday(Guid Id, Guid TenantId, DateOnly Date, string Name, string Kind = "Public") : ITenantOwned;
+public sealed record Shift(Guid Id, Guid TenantId, string Name, TimeOnly Start, TimeOnly End,
+    int GraceMinutes = 15) : ITenantOwned;
+public sealed record AttendanceRegularization(Guid Id, Guid TenantId, string EmployeeCode,
+    DateOnly Date, string Reason, string Status) : ITenantOwned;
+
+public static class IndiaHolidays
+{
+    // National holidays; state/regional holidays are tenant-configurable data.
+    public static (DateOnly Date, string Name)[] ForYear(int year) =>
+    [
+        (new DateOnly(year, 1, 1), "New Year's Day"),
+        (new DateOnly(year, 1, 26), "Republic Day"),
+        (new DateOnly(year, 5, 1), "May Day"),
+        (new DateOnly(year, 8, 15), "Independence Day"),
+        (new DateOnly(year, 10, 2), "Gandhi Jayanti"),
+        (new DateOnly(year, 12, 25), "Christmas"),
+    ];
+}
+
+public static class WorkingDays
+{
+    public static int Between(DateOnly from, DateOnly to, IReadOnlySet<DateOnly> holidays)
+    {
+        var days = 0;
+        for (var d = from; d <= to; d = d.AddDays(1))
+            if (d.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) && !holidays.Contains(d))
+                days++;
+        return days;
+    }
+}
+
+/// <summary>CTC breakup: configurable percentages, employer PF/gratuity on top.</summary>
+public sealed record SalaryStructure(decimal AnnualCtc, decimal BasicPercent = 40,
+    decimal HraPercentOfBasic = 50, decimal EmployerPfPercent = 12, bool PfCapped = true)
+{
+    public object Breakup()
+    {
+        var basic = Math.Round(AnnualCtc * BasicPercent / 100m);
+        var hra = Math.Round(basic * HraPercentOfBasic / 100m);
+        var employerPf = PfCapped
+            ? Math.Min(Math.Round(basic * EmployerPfPercent / 100m), 1800m * 12)
+            : Math.Round(basic * EmployerPfPercent / 100m);
+        var gratuity = Math.Round(basic * 4.81m / 100m);
+        var allowances = AnnualCtc - basic - hra - employerPf - gratuity;
+        return new
+        {
+            annualCtc = AnnualCtc,
+            annual = new { basic, hra, allowances, employerPf, gratuity },
+            monthly = new
+            {
+                basic = Math.Round(basic / 12m), hra = Math.Round(hra / 12m),
+                allowances = Math.Round(allowances / 12m),
+                gross = Math.Round((basic + hra + allowances) / 12m),
+            },
+        };
+    }
+}

@@ -364,6 +364,36 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
         "UPDATE notifications SET status=@st WHERE tenant_id=@t AND id=@id",
         ("st", status), ("t", tenantId), ("id", id));
 
+    public IReadOnlyList<Holiday> ListHolidays(Guid tenantId, int? year = null) => Query(tenantId,
+        "SELECT * FROM holidays WHERE tenant_id=@t AND (@y IS NULL OR extract(year from date)=@y) ORDER BY date",
+        r => new Holiday(G(r, "id"), G(r, "tenant_id"), DO(r, "date"), S(r, "name"), S(r, "kind")),
+        ("t", tenantId), ("y", year));
+    public void SaveHoliday(Holiday h) => Exec(h.TenantId,
+        "INSERT INTO holidays(id,tenant_id,date,name,kind) VALUES(@id,@t,@d,@n,@k) ON CONFLICT(tenant_id,date,name) DO NOTHING",
+        ("id", h.Id), ("t", h.TenantId), ("d", h.Date.ToDateTime(TimeOnly.MinValue)),
+        ("n", h.Name), ("k", h.Kind));
+    public IReadOnlyList<Shift> ListShifts(Guid tenantId) => Query(tenantId,
+        "SELECT * FROM shifts WHERE tenant_id=@t",
+        r => new Shift(G(r, "id"), G(r, "tenant_id"), S(r, "name"),
+            TimeOnly.FromTimeSpan(r.GetTimeSpan(r.GetOrdinal("start_time"))),
+            TimeOnly.FromTimeSpan(r.GetTimeSpan(r.GetOrdinal("end_time"))),
+            r.GetInt32(r.GetOrdinal("grace_minutes"))), ("t", tenantId));
+    public void SaveShift(Shift x) => Exec(x.TenantId,
+        "INSERT INTO shifts(id,tenant_id,name,start_time,end_time,grace_minutes) VALUES(@id,@t,@n,@s,@e,@g)",
+        ("id", x.Id), ("t", x.TenantId), ("n", x.Name),
+        ("s", x.Start.ToTimeSpan()), ("e", x.End.ToTimeSpan()), ("g", x.GraceMinutes));
+    public IReadOnlyList<AttendanceRegularization> ListRegularizations(Guid tenantId) => Query(tenantId,
+        "SELECT * FROM attendance_regularizations WHERE tenant_id=@t ORDER BY date DESC",
+        r => new AttendanceRegularization(G(r, "id"), G(r, "tenant_id"), S(r, "employee_code"),
+            DO(r, "date"), S(r, "reason"), S(r, "status")), ("t", tenantId));
+    public AttendanceRegularization? FindRegularization(Guid tenantId, Guid id) =>
+        ListRegularizations(tenantId).FirstOrDefault(r => r.Id == id);
+    public void SaveRegularization(AttendanceRegularization r) => Exec(r.TenantId, """
+        INSERT INTO attendance_regularizations(id,tenant_id,employee_code,date,reason,status)
+        VALUES(@id,@t,@c,@d,@r,@st) ON CONFLICT(id) DO UPDATE SET status=@st
+        """, ("id", r.Id), ("t", r.TenantId), ("c", r.EmployeeCode),
+        ("d", r.Date.ToDateTime(TimeOnly.MinValue)), ("r", r.Reason), ("st", r.Status));
+
     // Audit
     public void AddAudit(AuditEntry a) => Exec(a.TenantId,
         "INSERT INTO audit_log(id,tenant_id,actor_user_id,action,entity,entity_id,at) VALUES(@id,@t,@actor,@action,@entity,@eid,@at)",

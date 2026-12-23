@@ -32,6 +32,9 @@ public sealed class InMemoryHcmStore : IHcmStore
     private readonly ConcurrentDictionary<Guid, WebhookSubscription> _webhooks = new();
     private readonly ConcurrentBag<Notification> _notifications = new();
     private readonly ConcurrentDictionary<Guid, RefreshToken> _refreshTokens = new();
+    private readonly ConcurrentDictionary<Guid, Holiday> _holidays = new();
+    private readonly ConcurrentDictionary<Guid, Shift> _shifts = new();
+    private readonly ConcurrentDictionary<Guid, AttendanceRegularization> _regularizations = new();
 
     public Tenant? FindTenantBySlug(string slug) =>
         _tenants.Values.FirstOrDefault(t => t.Slug == slug);
@@ -158,6 +161,18 @@ public sealed class InMemoryHcmStore : IHcmStore
         while (_notifications.TryTake(out _)) { }
         foreach (var n in items) _notifications.Add(n.Id == id ? n with { Status = status } : n);
     }
+    public IReadOnlyList<Holiday> ListHolidays(Guid tenantId, int? year = null) =>
+        _holidays.Values.Where(h => h.TenantId == tenantId && (year is null || h.Date.Year == year))
+            .OrderBy(h => h.Date).ToList();
+    public void SaveHoliday(Holiday item) => _holidays[item.Id] = item;
+    public IReadOnlyList<Shift> ListShifts(Guid tenantId) =>
+        _shifts.Values.Where(x => x.TenantId == tenantId).ToList();
+    public void SaveShift(Shift item) => _shifts[item.Id] = item;
+    public IReadOnlyList<AttendanceRegularization> ListRegularizations(Guid tenantId) =>
+        _regularizations.Values.Where(x => x.TenantId == tenantId).ToList();
+    public AttendanceRegularization? FindRegularization(Guid tenantId, Guid id) =>
+        _regularizations.TryGetValue(id, out var r) && r.TenantId == tenantId ? r : null;
+    public void SaveRegularization(AttendanceRegularization item) => _regularizations[item.Id] = item;
     public void AddAudit(AuditEntry entry) => _audit.Add(entry);
     public IReadOnlyList<AuditEntry> ListAudit(Guid tenantId) =>
         _audit.Where(a => a.TenantId == tenantId).OrderByDescending(a => a.At).ToList();
