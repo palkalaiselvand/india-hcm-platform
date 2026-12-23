@@ -8,9 +8,34 @@ services:
     ports: ["5432:5432"]
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hcm -d hcm"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   redis:
     image: redis:7
     ports: ["6379:6379"]
+
+  api:
+    build: .
+    environment:
+      ConnectionStrings__Hcm: "Host=postgres;Port=5432;Database=hcm;Username=hcm;Password=hcm-dev-only"
+      MigrationsDir: db/migrations
+      SeedDemo: "true"
+      Auth__SigningKey: "dev-only-signing-key-change-me-in-production"
+    ports: ["5000:8080"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    build: ./src/web
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:5000
+    ports: ["3000:3000"]
+    depends_on: [api]
+
 volumes:
   pgdata:
