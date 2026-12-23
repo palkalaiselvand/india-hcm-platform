@@ -1016,6 +1016,119 @@ app.MapPost("/api/v1/expenses/{id:guid}/decision", (Guid id, DecisionRequest req
     return Results.Ok(updated);
 });
 
+
+// ---- Recruitment (ATS), assets, analytics ----
+app.MapPost("/api/v1/jobs", (JobRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    var job = new JobOpening(Guid.NewGuid(), user.TenantId, req.Title, req.Department,
+        req.Location ?? "", Math.Max(1, req.Openings ?? 1), "Open");
+    store.SaveJob(job);
+    return Results.Created($"/api/v1/jobs/{job.Id}", job);
+});
+app.MapGet("/api/v1/jobs", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(store.ListJobs(user.TenantId).Select(j => new
+    {
+        job = j,
+        pipeline = store.ListCandidates(user.TenantId, j.Id)
+            .GroupBy(c => c.Stage).ToDictionary(g => g.Key, g => g.Count()),
+    }));
+});
+app.MapPost("/api/v1/jobs/{jobId:guid}/candidates", (Guid jobId, CandidateRequest req,
+    HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    if (store.FindJob(user.TenantId, jobId) is null) return Results.NotFound();
+    var candidate = new Candidate(Guid.NewGuid(), user.TenantId, jobId, req.Name,
+        req.Email.ToLowerInvariant(), "Applied", req.ExpectedCtc ?? 0);
+    store.SaveCandidate(candidate);
+    return Results.Created($"/api/v1/candidates/{candidate.Id}", candidate);
+});
+app.MapPost("/api/v1/candidates/{id:guid}/stage", (Guid id, StageRequest req,
+    HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    if (!CandidateStages.All.Contains(req.Stage))
+        return Results.BadRequest(new { error = $"Stage must be one of: {string.Join(", ", CandidateStages.All)}" });
+    var candidate = store.FindCandidate(user.TenantId, id);
+    if (candidate is null) return Results.NotFound();
+    var updated = candidate with { Stage = req.Stage };
+    store.SaveCandidate(updated);
+    object? onboarding = null;
+    if (req.Stage == "Hired")
+    {
+        var job = store.FindJob(user.TenantId, candidate.JobId);
+        var item = new OnboardingCase(Guid.NewGuid(), user.TenantId, candidate.Name,
+            candidate.Email, job?.Department ?? "", job?.Title ?? "",
+            req.JoiningDate ?? DateOnly.FromDateTime(DateTime.UtcNow).AddDays(14),
+            "Invited", Onboarding.DefaultChecklist, []);
+        store.SaveOnboarding(item);
+        onboarding = item;
+    }
+    return Results.Ok(new { candidate = updated, onboarding });
+});
+app.MapPost("/api/v1/assets", (AssetRequest req, HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    if (store.ListAssets(user.TenantId).Any(a => a.AssetTag == req.AssetTag))
+        return Results.Conflict(new { error = "Asset tag already exists." });
+    var asset = new Asset(Guid.NewGuid(), user.TenantId, req.AssetTag, req.Name,
+        req.Category ?? "Laptop", null, "Available");
+    store.SaveAsset(asset);
+    return Results.Created($"/api/v1/assets/{asset.Id}", asset);
+});
+app.MapGet("/api/v1/assets", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    return Results.Ok(store.ListAssets(user.TenantId));
+});
+app.MapPost("/api/v1/assets/{id:guid}/assign", (Guid id, AssignRequest req,
+    HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeWrite, out var user);
+    if (gate != Results.Empty) return gate;
+    var asset = store.FindAsset(user.TenantId, id);
+    if (asset is null) return Results.NotFound();
+    if (req.EmployeeCode is not null && asset.Status == "Assigned")
+        return Results.Conflict(new { error = $"Already assigned to {asset.AssignedTo}." });
+    var updated = req.EmployeeCode is null
+        ? asset with { AssignedTo = null, Status = "Available" }
+        : asset with { AssignedTo = req.EmployeeCode, Status = "Assigned" };
+    store.SaveAsset(updated);
+    return Results.Ok(updated);
+});
+app.MapGet("/api/v1/analytics/overview", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
+{
+    var gate = Require(ctx, tokens, Permissions.EmployeeRead, out var user);
+    if (gate != Results.Empty) return gate;
+    var employees = store.ListEmployees(user.TenantId);
+    var runs = store.ListPayrollRuns(user.TenantId);
+    var leave = store.ListLeave(user.TenantId);
+    return Results.Ok(new
+    {
+        headcount = employees.Count,
+        byDepartment = employees.GroupBy(e => e.Department).ToDictionary(g => g.Key, g => g.Count()),
+        byStatus = employees.GroupBy(e => e.Status).ToDictionary(g => g.Key, g => g.Count()),
+        openJobs = store.ListJobs(user.TenantId).Count(j => j.Status == "Open"),
+        candidatesInPipeline = store.ListCandidates(user.TenantId)
+            .Count(c => c.Stage is not ("Hired" or "Rejected")),
+        pendingLeave = leave.Count(l => l.Status == "Pending"),
+        pendingExpenses = store.ListExpenses(user.TenantId).Count(e => e.Status == "Pending"),
+        latestPayroll = runs.OrderByDescending(r => r.Month).FirstOrDefault() is { } latest
+            ? new { latest.Month, latest.Status, latest.TotalGross, latest.TotalNet } : null,
+        assetsAssigned = store.ListAssets(user.TenantId).Count(a => a.Status == "Assigned"),
+        assetsAvailable = store.ListAssets(user.TenantId).Count(a => a.Status == "Available"),
+    });
+});
+
 app.MapGet("/api/v1/audit", (HttpContext ctx, ITokenService tokens, IHcmStore store) =>
 {
     var gate = Require(ctx, tokens, Permissions.AuditRead, out var user);
@@ -1090,3 +1203,9 @@ public sealed record ProgressRequest(int Progress);
 public sealed record ReviewRequest(string EmployeeCode, string Cycle, int SelfRating, int ManagerRating, string? Comments);
 public sealed record DocumentRequest(string EmployeeCode, string DocType, string Number, string? FileName);
 public sealed record ExpenseRequest(string EmployeeCode, string Category, decimal Amount, DateOnly ExpenseDate, string? Description);
+
+public sealed record JobRequest(string Title, string Department, string? Location, int? Openings);
+public sealed record CandidateRequest(string Name, string Email, decimal? ExpectedCtc);
+public sealed record StageRequest(string Stage, DateOnly? JoiningDate);
+public sealed record AssetRequest(string AssetTag, string Name, string? Category);
+public sealed record AssignRequest(string? EmployeeCode);

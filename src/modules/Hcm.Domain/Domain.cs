@@ -247,3 +247,14 @@ public static class Masking
         return new string('X', v.Length - 4) + v[^4..];
     }
 }
+
+public sealed record JobOpening(Guid Id, Guid TenantId, string Title, string Department,
+    string Location, int Openings, string Status) : ITenantOwned;
+public sealed record Candidate(Guid Id, Guid TenantId, Guid JobId, string Name, string Email,
+    string Stage, decimal ExpectedCtc) : ITenantOwned;
+public static class CandidateStages
+{
+    public static readonly string[] All = ["Applied", "Screening", "Interview", "Offer", "Hired", "Rejected"];
+}
+public sealed record Asset(Guid Id, Guid TenantId, string AssetTag, string Name, string Category,
+    string? AssignedTo, string Status) : ITenantOwned;

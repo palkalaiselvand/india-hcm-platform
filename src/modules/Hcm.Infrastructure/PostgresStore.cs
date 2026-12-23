@@ -442,6 +442,39 @@ public sealed class PostgresHcmStore(string connectionString) : IHcmStore
         ("amt", e.Amount), ("d", e.ExpenseDate.ToDateTime(TimeOnly.MinValue)),
         ("desc", e.Description), ("st", e.Status));
 
+    public IReadOnlyList<JobOpening> ListJobs(Guid tenantId) => Query(tenantId,
+        "SELECT * FROM job_openings WHERE tenant_id=@t",
+        r => new JobOpening(G(r, "id"), G(r, "tenant_id"), S(r, "title"), S(r, "department"),
+            S(r, "location"), r.GetInt32(r.GetOrdinal("openings")), S(r, "status")), ("t", tenantId));
+    public JobOpening? FindJob(Guid tenantId, Guid id) => ListJobs(tenantId).FirstOrDefault(j => j.Id == id);
+    public void SaveJob(JobOpening j) => Exec(j.TenantId, """
+        INSERT INTO job_openings(id,tenant_id,title,department,location,openings,status)
+        VALUES(@id,@t,@title,@d,@loc,@n,@st) ON CONFLICT(id) DO UPDATE SET status=@st
+        """, ("id", j.Id), ("t", j.TenantId), ("title", j.Title), ("d", j.Department),
+        ("loc", j.Location), ("n", j.Openings), ("st", j.Status));
+    public IReadOnlyList<Candidate> ListCandidates(Guid tenantId, Guid? jobId = null) => Query(tenantId,
+        "SELECT * FROM candidates WHERE tenant_id=@t AND (@j IS NULL OR job_id=@j)",
+        r => new Candidate(G(r, "id"), G(r, "tenant_id"), G(r, "job_id"), S(r, "name"),
+            S(r, "email"), S(r, "stage"), D(r, "expected_ctc")), ("t", tenantId), ("j", jobId));
+    public Candidate? FindCandidate(Guid tenantId, Guid id) =>
+        ListCandidates(tenantId).FirstOrDefault(c => c.Id == id);
+    public void SaveCandidate(Candidate c) => Exec(c.TenantId, """
+        INSERT INTO candidates(id,tenant_id,job_id,name,email,stage,expected_ctc)
+        VALUES(@id,@t,@j,@n,@e,@st,@ctc) ON CONFLICT(id) DO UPDATE SET stage=@st
+        """, ("id", c.Id), ("t", c.TenantId), ("j", c.JobId), ("n", c.Name),
+        ("e", c.Email), ("st", c.Stage), ("ctc", c.ExpectedCtc));
+    public IReadOnlyList<Asset> ListAssets(Guid tenantId) => Query(tenantId,
+        "SELECT * FROM assets WHERE tenant_id=@t",
+        r => new Asset(G(r, "id"), G(r, "tenant_id"), S(r, "asset_tag"), S(r, "name"),
+            S(r, "category"), SN(r, "assigned_to"), S(r, "status")), ("t", tenantId));
+    public Asset? FindAsset(Guid tenantId, Guid id) => ListAssets(tenantId).FirstOrDefault(a => a.Id == id);
+    public void SaveAsset(Asset a) => Exec(a.TenantId, """
+        INSERT INTO assets(id,tenant_id,asset_tag,name,category,assigned_to,status)
+        VALUES(@id,@t,@tag,@n,@cat,@to,@st)
+        ON CONFLICT(id) DO UPDATE SET assigned_to=@to, status=@st
+        """, ("id", a.Id), ("t", a.TenantId), ("tag", a.AssetTag), ("n", a.Name),
+        ("cat", a.Category), ("to", a.AssignedTo), ("st", a.Status));
+
     // Audit
     public void AddAudit(AuditEntry a) => Exec(a.TenantId,
         "INSERT INTO audit_log(id,tenant_id,actor_user_id,action,entity,entity_id,at) VALUES(@id,@t,@actor,@action,@entity,@eid,@at)",

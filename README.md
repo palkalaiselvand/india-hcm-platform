@@ -41,7 +41,10 @@ Architecture decision: [`docs/adr/0001`](docs/adr/0001-modular-monolith-shared-d
 - [x] Performance: goals with 100% weightage guard + progress, review cycles
 - [x] Employee documents (masked PAN/Aadhaar only — raw numbers never stored)
 - [x] Expense claims with approval, totals, employee notification
-- [ ] Next: recruitment/ATS, assets, production hardening
+- [x] Recruitment ATS: jobs, candidate pipeline, hire → onboarding handoff
+- [x] Assets: register, assign/return with double-assign guard
+- [x] Analytics overview: headcount, departments, pipeline, pending items, latest payroll
+- [ ] Next: AI assistant, mobile PWA polish, production hardening
 
 ## Run it
 ```bash

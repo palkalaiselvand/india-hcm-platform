@@ -39,6 +39,9 @@ public sealed class InMemoryHcmStore : IHcmStore
     private readonly ConcurrentDictionary<Guid, PerformanceReview> _reviews = new();
     private readonly ConcurrentDictionary<Guid, EmployeeDocument> _documents = new();
     private readonly ConcurrentDictionary<Guid, ExpenseClaim> _expenses = new();
+    private readonly ConcurrentDictionary<Guid, JobOpening> _jobs = new();
+    private readonly ConcurrentDictionary<Guid, Candidate> _candidates = new();
+    private readonly ConcurrentDictionary<Guid, Asset> _assets = new();
 
     public Tenant? FindTenantBySlug(string slug) =>
         _tenants.Values.FirstOrDefault(t => t.Slug == slug);
@@ -193,6 +196,21 @@ public sealed class InMemoryHcmStore : IHcmStore
     public ExpenseClaim? FindExpense(Guid tenantId, Guid id) =>
         _expenses.TryGetValue(id, out var e) && e.TenantId == tenantId ? e : null;
     public void SaveExpense(ExpenseClaim item) => _expenses[item.Id] = item;
+    public IReadOnlyList<JobOpening> ListJobs(Guid tenantId) =>
+        _jobs.Values.Where(j => j.TenantId == tenantId).ToList();
+    public JobOpening? FindJob(Guid tenantId, Guid id) =>
+        _jobs.TryGetValue(id, out var j) && j.TenantId == tenantId ? j : null;
+    public void SaveJob(JobOpening item) => _jobs[item.Id] = item;
+    public IReadOnlyList<Candidate> ListCandidates(Guid tenantId, Guid? jobId = null) =>
+        _candidates.Values.Where(c => c.TenantId == tenantId && (jobId is null || c.JobId == jobId)).ToList();
+    public Candidate? FindCandidate(Guid tenantId, Guid id) =>
+        _candidates.TryGetValue(id, out var c) && c.TenantId == tenantId ? c : null;
+    public void SaveCandidate(Candidate item) => _candidates[item.Id] = item;
+    public IReadOnlyList<Asset> ListAssets(Guid tenantId) =>
+        _assets.Values.Where(a => a.TenantId == tenantId).ToList();
+    public Asset? FindAsset(Guid tenantId, Guid id) =>
+        _assets.TryGetValue(id, out var a) && a.TenantId == tenantId ? a : null;
+    public void SaveAsset(Asset item) => _assets[item.Id] = item;
     public void AddAudit(AuditEntry entry) => _audit.Add(entry);
     public IReadOnlyList<AuditEntry> ListAudit(Guid tenantId) =>
         _audit.Where(a => a.TenantId == tenantId).OrderByDescending(a => a.At).ToList();

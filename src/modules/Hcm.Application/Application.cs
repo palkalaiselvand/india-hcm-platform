@@ -76,6 +76,15 @@ public interface IHcmStore
     IReadOnlyList<ExpenseClaim> ListExpenses(Guid tenantId, string? employeeCode = null);
     ExpenseClaim? FindExpense(Guid tenantId, Guid id);
     void SaveExpense(ExpenseClaim item);
+    IReadOnlyList<JobOpening> ListJobs(Guid tenantId);
+    JobOpening? FindJob(Guid tenantId, Guid id);
+    void SaveJob(JobOpening item);
+    IReadOnlyList<Candidate> ListCandidates(Guid tenantId, Guid? jobId = null);
+    Candidate? FindCandidate(Guid tenantId, Guid id);
+    void SaveCandidate(Candidate item);
+    IReadOnlyList<Asset> ListAssets(Guid tenantId);
+    Asset? FindAsset(Guid tenantId, Guid id);
+    void SaveAsset(Asset item);
     void AddAudit(AuditEntry entry);
     IReadOnlyList<AuditEntry> ListAudit(Guid tenantId);
 }
