@@ -4,6 +4,7 @@ using Xunit;
 
 namespace Hcm.Tests;
 
+[Trait("Category", "Unit")]
 public class PlatformTests
 {
     [Fact]

@@ -1,6 +1,7 @@
 using Hcm.Application;
 using Hcm.Domain;
 namespace Hcm.Tests;
+[Trait("Category", "Unit")]
 public class PayrollTaxTests
 {
     private readonly TaxRuleSet _rules = TaxRuleSet.IndiaDefault();

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RunSettings>
+  <DataCollectionRunSettings>
+    <DataCollectors>
+      <DataCollector friendlyName="XPlat code coverage">
+        <Configuration>
+          <Format>cobertura</Format>
+          <!-- PostgresHcmStore needs a live PostgreSQL; it is covered by the
+               manual dry-run + RLS verification, not unit CI. Everything else
+               (Domain, Application, InMemory store, API) is in scope. -->
+          <Exclude>[Hcm.Infrastructure]Hcm.Infrastructure.PostgresHcmStore,[Hcm.Infrastructure]Hcm.Infrastructure.DemoSeed</Exclude>
+          <ExcludeByAttribute>ExcludeFromCodeCoverage,GeneratedCodeAttribute</ExcludeByAttribute>
+          <SkipAutoProps>true</SkipAutoProps>
+        </Configuration>
+      </DataCollector>
+    </DataCollectors>
+  </DataCollectionRunSettings>
+</RunSettings>

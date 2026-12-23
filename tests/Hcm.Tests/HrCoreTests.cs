@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace Hcm.Tests;
 
+[Trait("Category", "Integration")]
 public class HrCoreTests : IClassFixture<WebApplicationFactory<Program>>
 {
     private readonly HttpClient _client;

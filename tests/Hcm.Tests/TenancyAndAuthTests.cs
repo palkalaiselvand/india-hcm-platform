@@ -10,6 +10,7 @@ namespace Hcm.Tests;
 /// Phase 0 exit criteria: tenant isolation + auth, proven over HTTP.
 /// Every new resource type must add its cross-tenant case here.
 /// </summary>
+[Trait("Category", "Integration")]
 public class TenancyAndAuthTests : IClassFixture<WebApplicationFactory<Program>>
 {
     private readonly HttpClient _client;

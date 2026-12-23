@@ -52,7 +52,7 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
 
 var app = builder.Build();
 app.UseCors();
-app.UseRateLimiter();
+if (!app.Environment.IsEnvironment("Testing")) app.UseRateLimiter(); // tests must not be throttled
 app.Use(async (ctx, next) =>
 {
     ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
@@ -65,7 +65,7 @@ app.Use(async (ctx, next) =>
 if (app.Environment.IsDevelopment()) { app.UseSwagger(); app.UseSwaggerUI(); }
 
 // Demo data: on by default for local/demo, must be off in production.
-if (builder.Configuration.GetValue("SeedDemo", true))
+if (!app.Environment.IsEnvironment("Testing") && builder.Configuration.GetValue("SeedDemo", true))
     DemoSeed.Seed(app.Services.GetRequiredService<IHcmStore>(),
                   app.Services.GetRequiredService<IPasswordHasher>());
 

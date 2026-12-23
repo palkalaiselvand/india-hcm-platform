@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
 namespace Hcm.Tests;
+[Trait("Category", "Integration")]
 public class TimeLeaveOnboardingTests : IClassFixture<WebApplicationFactory<Program>>
 {
     private readonly HttpClient _client;
