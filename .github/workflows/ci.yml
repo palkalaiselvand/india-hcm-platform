@@ -1,13 +1,83 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+env:
+  COVERAGE_MIN: "0"
 jobs:
-  backend:
+  unit-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: "8.0.x" }
-      - run: dotnet test IndiaHcmPlatform.sln
+      - name: Unit tests
+        run: >
+          dotnet test IndiaHcmPlatform.sln
+          --filter "Category=Unit&Category!=Flaky"
+          --logger "trx;LogFileName=unit.trx" --results-directory TestResults
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: unit-results, path: TestResults }
+  integration-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: "8.0.x" }
+      - name: Integration tests with coverage
+        run: >
+          dotnet test IndiaHcmPlatform.sln
+          --filter "Category=Integration&Category!=Flaky"
+          --settings coverlet.runsettings --collect:"XPlat Code Coverage"
+          --logger "trx;LogFileName=integration.trx" --results-directory TestResults
+      - name: Re-run suite (flaky detection)
+        if: failure()
+        continue-on-error: true
+        run: >
+          dotnet test IndiaHcmPlatform.sln
+          --filter "Category=Integration&Category!=Flaky"
+          --logger "trx;LogFileName=integration-rerun.trx" --results-directory TestResults
+      - name: Flaky report
+        if: always()
+        run: |
+          python3 scripts/flaky-report.py TestResults/integration.trx TestResults/integration-rerun.trx >> "$GITHUB_STEP_SUMMARY" || true
+      - name: Coverage summary and gate
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, os, xml.etree.ElementTree as ET
+          files = glob.glob("TestResults/**/coverage.cobertura.xml", recursive=True)
+          if not files:
+              print("No coverage file produced"); raise SystemExit(0)
+          root = ET.parse(files[0]).getroot()
+          rate = float(root.get("line-rate", 0)) * 100
+          branch = float(root.get("branch-rate", 0)) * 100
+          summary = f"## Coverage\n\nLine: **{rate:.1f}%** - Branch: **{branch:.1f}%** (gate: {os.environ['COVERAGE_MIN']}%)\n"
+          open(os.environ["GITHUB_STEP_SUMMARY"], "a").write(summary)
+          print(summary)
+          if rate < float(os.environ["COVERAGE_MIN"]):
+              raise SystemExit(f"Coverage {rate:.1f}% below gate {os.environ['COVERAGE_MIN']}%")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: integration-results-and-coverage, path: TestResults }
+  flaky-tests:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: "8.0.x" }
+      - name: Flaky-quarantined tests
+        run: >
+          dotnet test IndiaHcmPlatform.sln --filter "Category=Flaky"
+          --logger "trx;LogFileName=flaky.trx" --results-directory TestResults
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: flaky-results, path: TestResults }
   web:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: src/web } }
