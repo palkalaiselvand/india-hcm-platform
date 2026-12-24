@@ -5,6 +5,7 @@ const MOVED = { "/employees": "/people", "/employees/import": "/people/import", 
 const config = {
   poweredByHeader: false,
   agentRules: false, // the rules for this app are in the CLAUDE.md at the top of the repository
+  experimental: { agentUpgrade: false },
   redirects: async () => Object.entries(MOVED).map(([source, destination]) => ({ source, destination, permanent: false })),
   headers: async () => [{
     source: "/:path*",
